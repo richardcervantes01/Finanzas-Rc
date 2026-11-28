@@ -1,0 +1,6 @@
+{
+  "name": "Caudal — Control de Gastos e Ingresos",
+  "description": "Aplicación privada de finanzas personales para registrar gastos e ingresos, controlar presupuestos, organizar etiquetas y exportar reportes en PDF y Excel.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
