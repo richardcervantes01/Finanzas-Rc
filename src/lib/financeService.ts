@@ -435,6 +435,7 @@ export interface TransactionInput {
   referenceCode: string;
   status: TransactionStatus;
   isRecurring: boolean;
+  receiptPhoto?: string;
 }
 
 export async function createTransaction(uid: string, input: TransactionInput): Promise<string> {

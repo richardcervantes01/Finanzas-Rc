@@ -17,6 +17,7 @@ import {
   getMonthDateRange,
   getTodayISO,
   sanitizeId,
+  sanitizeReceiptPhoto,
 } from '../types/finance';
 import type { BudgetInput, PeriodInput, TransactionInput } from './financeService';
 
@@ -243,6 +244,7 @@ function accountToWorkspace(acc: StoredLocalAccount): LocalWorkspaceData {
       periodId: t.periodId || '',
       budgetId: t.budgetId || '',
       budgetName: t.budgetName || '',
+      receiptPhoto: sanitizeReceiptPhoto(t.receiptPhoto),
     }))
     .sort((a, b) => b.date.localeCompare(a.date));
 
@@ -833,6 +835,7 @@ export async function createLocalTransaction(input: TransactionInput): Promise<T
     referenceCode: input.referenceCode.trim().slice(0, LIMITS.REFERENCE_MAX),
     status: input.status,
     isRecurring: Boolean(input.isRecurring),
+    receiptPhoto: sanitizeReceiptPhoto(input.receiptPhoto),
   };
   acc.transactions = [tx, ...acc.transactions];
   await idbPutAccount(acc);
@@ -872,6 +875,7 @@ export async function updateLocalTransaction(
     referenceCode: input.referenceCode.trim().slice(0, LIMITS.REFERENCE_MAX),
     status: input.status,
     isRecurring: Boolean(input.isRecurring),
+    receiptPhoto: sanitizeReceiptPhoto(input.receiptPhoto),
   };
   acc.transactions = acc.transactions.map((t) => (t.id === id ? updated : t));
   await idbPutAccount(acc);

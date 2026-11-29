@@ -26,6 +26,7 @@ import {
 } from '../lib/localApi';
 
 import authEditorialImg from '../assets/images/auth_finance_editorial_1795884677150.jpg';
+import { PWAInstallButton } from './PWAInstallButton';
 
 interface AuthScreenProps {
   unverifiedUser?: User | null;
@@ -210,10 +211,11 @@ export function AuthScreen({
       {/* Right Authentication Form Column */}
       <div className="lg:col-span-7 xl:col-span-6 flex flex-col justify-center px-6 py-12 sm:px-12 lg:px-16 xl:px-24 bg-white">
         <div className="w-full max-w-md mx-auto">
-          <div className="lg:hidden mb-8">
+          <div className="lg:hidden mb-8 flex items-center justify-between gap-3">
             <span className="font-display text-2xl font-bold tracking-tight text-slate-900">
               Caudal
             </span>
+            <PWAInstallButton compact />
           </div>
 
           {unverifiedUser ? (

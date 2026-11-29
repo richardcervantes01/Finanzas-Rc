@@ -104,6 +104,7 @@ import { TransactionModal } from './components/TransactionModal';
 import { SettingsModal } from './components/SettingsModal';
 import { PeriodSetupModal } from './components/PeriodSetupModal';
 import { AdminUsersView } from './components/AdminUsersView';
+import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 
 type NavTab =
   | 'dashboard'
@@ -566,6 +567,7 @@ export default function App() {
       referenceCode: '',
       status: 'confirmed',
       isRecurring: tx.isRecurring,
+      receiptPhoto: '',
     };
 
     if (sessionMode === 'local') {
@@ -868,6 +870,7 @@ export default function App() {
 
         {/* Account Footer */}
         <div className="p-4 border-t border-slate-200 space-y-3">
+          <PWAInstallButton className="w-full" />
           <div className="px-2 space-y-0.5">
             <div className="flex items-center gap-1.5">
               {isAdmin && <Shield className="w-3.5 h-3.5 text-emerald-700 shrink-0" />}
@@ -947,6 +950,7 @@ export default function App() {
               })}
             </nav>
             <div className="p-4 border-t border-slate-200 space-y-2.5">
+              <PWAInstallButton className="w-full" />
               <div className="px-1 space-y-0.5">
                 <p className="text-xs font-semibold text-slate-900 truncate">{displayName}</p>
                 <p className="text-[11px] text-slate-500 truncate">{accountLabel}</p>
@@ -980,8 +984,10 @@ export default function App() {
 
       {/* Main Content Area */}
       <div className="flex-1 lg:pl-60 min-w-0 flex flex-col">
+        <OfflineIndicator />
+
         {/* Clean Top Header */}
-        <header className="h-14 lg:h-16 bg-white border-b border-slate-200 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-4 sticky top-0 z-20">
+        <header className="h-14 lg:h-16 bg-white border-b border-slate-200 px-4 sm:px-6 lg:px-8 flex items-center justify-between gap-3 sticky top-0 z-20">
           <div className="flex items-center gap-3 min-w-0">
             <button
               type="button"
@@ -1002,20 +1008,24 @@ export default function App() {
             </div>
           </div>
 
-          {activeTab !== 'users' && (
-            <button
-              type="button"
-              onClick={() => openNewTransaction('expense')}
-              className="inline-flex items-center gap-1.5 px-4 py-2 text-xs sm:text-sm font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
-            >
-              <Plus className="w-4 h-4" />
-              Nuevo movimiento
-            </button>
-          )}
+          <div className="flex items-center gap-2 shrink-0">
+            <PWAInstallButton compact className="lg:hidden" />
+            {activeTab !== 'users' && (
+              <button
+                type="button"
+                onClick={() => openNewTransaction('expense')}
+                className="inline-flex items-center gap-1.5 px-3 sm:px-4 py-2 text-xs sm:text-sm font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors cursor-pointer whitespace-nowrap shrink-0"
+              >
+                <Plus className="w-4 h-4" />
+                <span className="hidden xs:inline sm:inline">Nuevo movimiento</span>
+                <span className="sm:hidden">Nuevo</span>
+              </button>
+            )}
+          </div>
         </header>
 
         {/* Main Viewport */}
-        <main className="flex-1 w-full max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
+        <main className="flex-1 w-full max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-5 sm:py-6 pb-24 lg:pb-8 space-y-6">
           {/* Persistent Period Bar across financial views */}
           {activeTab !== 'users' && (
             <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
@@ -1234,9 +1244,52 @@ export default function App() {
         onSaveProfile={handleSaveProfile}
       />
 
+      {/* Mobile Bottom Navigation Bar */}
+      <nav
+        aria-label="Navegación móvil"
+        className="lg:hidden fixed bottom-0 inset-x-0 z-30 bg-white/95 backdrop-blur border-t border-slate-200 pb-[env(safe-area-inset-bottom)]"
+      >
+        <div className="grid grid-cols-5 h-16">
+          {[
+            { id: 'dashboard' as NavTab, label: 'Resumen', icon: LayoutDashboard },
+            { id: 'transactions' as NavTab, label: 'Movim.', icon: ArrowLeftRight },
+            { id: 'budgets' as NavTab, label: 'Presup.', icon: PiggyBank },
+            { id: 'balances' as NavTab, label: 'Saldos', icon: ListChecks },
+          ].map((item) => {
+            const Icon = item.icon;
+            const active = activeTab === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setActiveTab(item.id)}
+                className={`flex flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors cursor-pointer ${
+                  active ? 'text-slate-950' : 'text-slate-400 hover:text-slate-700'
+                }`}
+              >
+                <Icon className={`w-4 h-4 ${active ? 'text-emerald-700' : ''}`} />
+                <span className="truncate max-w-[68px]">{item.label}</span>
+              </button>
+            );
+          })}
+          <button
+            type="button"
+            onClick={() => setMobileMenuOpen(true)}
+            className={`flex flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors cursor-pointer ${
+              activeTab === 'tags' || activeTab === 'reports' || activeTab === 'users'
+                ? 'text-slate-950'
+                : 'text-slate-400 hover:text-slate-700'
+            }`}
+          >
+            <Menu className="w-4 h-4" />
+            <span>Más</span>
+          </button>
+        </div>
+      </nav>
+
       {/* Subtle Bottom-Right Toast */}
       {toast && (
-        <div className="fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-lg bg-slate-900 text-white text-xs font-medium shadow-lg">
+        <div className="fixed bottom-20 lg:bottom-5 right-4 lg:right-5 z-50 px-4 py-2.5 rounded-lg bg-slate-900 text-white text-xs font-medium shadow-lg max-w-[calc(100vw-2rem)]">
           {toast}
         </div>
       )}

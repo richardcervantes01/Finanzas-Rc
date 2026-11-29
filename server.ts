@@ -99,6 +99,7 @@ db.exec(`
     reference_code TEXT NOT NULL,
     status TEXT NOT NULL,
     is_recurring INTEGER NOT NULL DEFAULT 0,
+    receipt_photo TEXT NOT NULL DEFAULT '',
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
     FOREIGN KEY (user_id) REFERENCES users(uid) ON DELETE CASCADE
@@ -159,6 +160,7 @@ const migrationStatements = [
   "ALTER TABLE users ADD COLUMN report_name TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE users ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1",
   "ALTER TABLE users ADD COLUMN created_by TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE transactions ADD COLUMN receipt_photo TEXT NOT NULL DEFAULT ''",
 ];
 for (const stmt of migrationStatements) {
   try {
@@ -295,6 +297,15 @@ function sanitizeTags(raw: unknown): string[] {
     if (out.length >= 8) break;
   }
   return out;
+}
+
+const SAFE_RECEIPT_DATA_URL_RE = /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+
+function sanitizeReceiptPhoto(raw: unknown): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 350000) return '';
+  return SAFE_RECEIPT_DATA_URL_RE.test(trimmed) ? trimmed : '';
 }
 
 function getEnvAdminPassword(): string {
@@ -479,6 +490,7 @@ function serializeTxRow(row: Record<string, unknown>) {
     referenceCode: String(row.reference_code || ''),
     status: String(row.status),
     isRecurring: Number(row.is_recurring) === 1,
+    receiptPhoto: String(row.receipt_photo || ''),
   };
 }
 
@@ -519,7 +531,7 @@ function serializeCategoryRow(row: Record<string, unknown>) {
 
 // --- Express App ---
 const app = express();
-app.use(express.json({ limit: '256kb' }));
+app.use(express.json({ limit: '1mb' }));
 
 // --- Auth Endpoints ---
 app.get('/api/auth/status', (_req, res) => {
@@ -1082,14 +1094,15 @@ app.post('/api/transactions', requireAuth, (req: AuthedRequest, res) => {
   const referenceCode = clampStr(body.referenceCode, 64);
   const status = body.status === 'pending' ? 'pending' : 'confirmed';
   const isRecurring = body.isRecurring ? 1 : 0;
+  const receiptPhoto = sanitizeReceiptPhoto(body.receiptPhoto);
 
   const id = makeId('tx');
   const now = new Date().toISOString();
 
   db.prepare(
     `INSERT INTO transactions
-      (id, user_id, period_id, budget_id, budget_name, type, date, amount, concept, category_id, category_name, payment_method, tags_json, notes, reference_code, status, is_recurring, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      (id, user_id, period_id, budget_id, budget_name, type, date, amount, concept, category_id, category_name, payment_method, tags_json, notes, reference_code, status, is_recurring, receipt_photo, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     id,
     uid,
@@ -1108,6 +1121,7 @@ app.post('/api/transactions', requireAuth, (req: AuthedRequest, res) => {
     referenceCode,
     status,
     isRecurring,
+    receiptPhoto,
     now,
     now
   );
@@ -1172,13 +1186,14 @@ app.put('/api/transactions/:id', requireAuth, (req: AuthedRequest, res) => {
   const referenceCode = clampStr(body.referenceCode, 64);
   const status = body.status === 'pending' ? 'pending' : 'confirmed';
   const isRecurring = body.isRecurring ? 1 : 0;
+  const receiptPhoto = sanitizeReceiptPhoto(body.receiptPhoto);
   const now = new Date().toISOString();
 
   db.prepare(
     `UPDATE transactions
      SET period_id = ?, budget_id = ?, budget_name = ?, type = ?, date = ?, amount = ?, concept = ?, category_id = ?, category_name = ?,
          payment_method = ?, tags_json = ?, notes = ?, reference_code = ?, status = ?,
-         is_recurring = ?, updated_at = ?
+         is_recurring = ?, receipt_photo = ?, updated_at = ?
      WHERE id = ? AND user_id = ?`
   ).run(
     periodId,
@@ -1196,6 +1211,7 @@ app.put('/api/transactions/:id', requireAuth, (req: AuthedRequest, res) => {
     referenceCode,
     status,
     isRecurring,
+    receiptPhoto,
     now,
     id,
     uid

@@ -66,6 +66,7 @@ export interface Transaction {
   referenceCode: string;
   status: TransactionStatus;
   isRecurring: boolean;
+  receiptPhoto?: string;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }
@@ -226,7 +227,17 @@ export const LIMITS = {
   TAG_DESC_MAX: 160,
   REFERENCE_MAX: 64,
   AMOUNT_MAX: 999999999,
+  RECEIPT_PHOTO_MAX_CHARS: 350000,
 };
+
+const SAFE_IMAGE_DATA_URL_RE = /^data:image\/(jpeg|jpg|png|webp);base64,[A-Za-z0-9+/=]+$/;
+
+export function sanitizeReceiptPhoto(raw?: string | null): string {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > LIMITS.RECEIPT_PHOTO_MAX_CHARS) return '';
+  return SAFE_IMAGE_DATA_URL_RE.test(trimmed) ? trimmed : '';
+}
 
 export function sanitizeId(raw: string): string {
   const cleaned = raw.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 64);
