@@ -13,6 +13,7 @@ interface SettingsModalProps {
   accountLabel: string;
   onSaveProfile: (updates: {
     displayName: string;
+    reportName?: string;
     currency: CurrencyCode;
     monthlyIncomeGoal: number;
   }) => Promise<void>;
@@ -27,6 +28,7 @@ export function SettingsModal({
   onSaveProfile,
 }: SettingsModalProps) {
   const [displayName, setDisplayName] = useState('');
+  const [reportName, setReportName] = useState('');
   const [currency, setCurrency] = useState<CurrencyCode>('PEN');
   const [monthlyGoal, setMonthlyGoal] = useState('0');
   const [saving, setSaving] = useState(false);
@@ -43,6 +45,7 @@ export function SettingsModal({
   useEffect(() => {
     if (!open || !profile) return;
     setDisplayName(profile.displayName || '');
+    setReportName(profile.reportName || `Reporte financiero — ${profile.displayName || 'Usuario'}`);
     setCurrency(profile.currency || 'PEN');
     setMonthlyGoal(String(profile.monthlyIncomeGoal || 0));
     setResetSent(false);
@@ -60,8 +63,10 @@ export function SettingsModal({
     setError(null);
     setSaving(true);
     try {
+      const safeName = displayName.trim().slice(0, LIMITS.DISPLAY_NAME_MAX) || profile.displayName;
       await onSaveProfile({
-        displayName: displayName.trim().slice(0, LIMITS.DISPLAY_NAME_MAX) || profile.displayName,
+        displayName: safeName,
+        reportName: reportName.trim().slice(0, 100) || `Reporte financiero — ${safeName}`,
         currency,
         monthlyIncomeGoal: Math.max(0, parseFloat(monthlyGoal) || 0),
       });
@@ -137,7 +142,7 @@ export function SettingsModal({
 
           <div>
             <label htmlFor="set-name" className="block text-xs font-medium text-slate-700 mb-1.5">
-              Nombre visible
+              Nombre de la persona
             </label>
             <input
               id="set-name"
@@ -149,6 +154,23 @@ export function SettingsModal({
               className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600"
             />
           </div>
+
+          {sessionMode === 'local' && (
+            <div>
+              <label htmlFor="set-report" className="block text-xs font-medium text-slate-700 mb-1.5">
+                Nombre de tu reporte financiero único
+              </label>
+              <input
+                id="set-report"
+                type="text"
+                maxLength={100}
+                value={reportName}
+                onChange={(e) => setReportName(e.target.value)}
+                placeholder="Ej. Reporte financiero personal"
+                className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600"
+              />
+            </div>
+          )}
 
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1.5">

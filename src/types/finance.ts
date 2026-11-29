@@ -27,9 +27,11 @@ export type AccentColor =
 export interface UserProfile {
   uid: string;
   displayName: string;
+  reportName?: string;
   email: string;
   currency: CurrencyCode;
   monthlyIncomeGoal: number;
+  isAdmin?: boolean;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
 }

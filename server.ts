@@ -55,10 +55,13 @@ db.exec(`
     uid TEXT PRIMARY KEY,
     username TEXT NOT NULL UNIQUE,
     display_name TEXT NOT NULL,
+    report_name TEXT NOT NULL DEFAULT '',
     email TEXT NOT NULL,
     password_hash TEXT NOT NULL,
     password_salt TEXT NOT NULL,
     is_admin INTEGER NOT NULL DEFAULT 0,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    created_by TEXT NOT NULL DEFAULT '',
     currency TEXT NOT NULL DEFAULT 'PEN',
     monthly_income_goal REAL NOT NULL DEFAULT 0,
     created_at TEXT NOT NULL,
@@ -146,13 +149,16 @@ db.exec(`
   CREATE INDEX IF NOT EXISTS idx_cats_user ON categories(user_id);
 `);
 
-// Safe migrations for existing SQLite databases created before period/budget-tag support
+// Safe migrations for existing SQLite databases created before period/budget-tag/admin-user support
 const migrationStatements = [
   "ALTER TABLE transactions ADD COLUMN period_id TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE transactions ADD COLUMN budget_id TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE transactions ADD COLUMN budget_name TEXT NOT NULL DEFAULT ''",
   "ALTER TABLE budgets ADD COLUMN period_id TEXT NOT NULL DEFAULT 'all'",
   "ALTER TABLE budgets ADD COLUMN color TEXT NOT NULL DEFAULT 'emerald'",
+  "ALTER TABLE users ADD COLUMN report_name TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE users ADD COLUMN is_active INTEGER NOT NULL DEFAULT 1",
+  "ALTER TABLE users ADD COLUMN created_by TEXT NOT NULL DEFAULT ''",
 ];
 for (const stmt of migrationStatements) {
   try {
@@ -305,12 +311,13 @@ function ensureAdminProfileRow() {
     const dummy = hashPassword(crypto.randomBytes(32).toString('hex'));
     db.prepare(
       `INSERT OR IGNORE INTO users
-        (uid, username, display_name, email, password_hash, password_salt, is_admin, currency, monthly_income_goal, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, 1, 'PEN', 0, ?, ?)`
+        (uid, username, display_name, report_name, email, password_hash, password_salt, is_admin, is_active, created_by, currency, monthly_income_goal, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, 'system', 'PEN', 0, ?, ?)`
     ).run(
       ADMIN_UID,
       ADMIN_USERNAME,
       'Administrador',
+      'Reporte financiero — Administrador',
       `${ADMIN_USERNAME}@caudal.local`,
       dummy.hash,
       dummy.salt,
@@ -349,7 +356,41 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
     res.status(401).json({ error: 'Tu sesión expiró o no es válida. Inicia sesión nuevamente.' });
     return;
   }
-  req.authUser = payload;
+
+  // Verify account still exists, is active, and sync authoritative admin flag from DB
+  const userRow = db
+    .prepare('SELECT uid, username, is_admin, is_active FROM users WHERE uid = ?')
+    .get(payload.uid) as
+    | { uid: string; username: string; is_admin: number; is_active: number }
+    | undefined;
+
+  if (!userRow) {
+    res.status(401).json({ error: 'Esta cuenta ya no existe. Inicia sesión nuevamente.' });
+    return;
+  }
+  const isAdmin = Number(userRow.is_admin) === 1 || userRow.uid === ADMIN_UID;
+  if (!isAdmin && Number(userRow.is_active) !== 1) {
+    res.status(403).json({
+      error: 'Tu cuenta está desactivada. Comunícate con el administrador.',
+    });
+    return;
+  }
+
+  req.authUser = {
+    ...payload,
+    username: String(userRow.username),
+    isAdmin,
+  };
+  next();
+}
+
+function requireAdmin(req: AuthedRequest, res: Response, next: NextFunction) {
+  if (!req.authUser?.isAdmin) {
+    res.status(403).json({
+      error: 'Acceso denegado. Solo el administrador puede gestionar usuarios.',
+    });
+    return;
+  }
   next();
 }
 
@@ -384,14 +425,19 @@ function getWorkspaceSnapshot(uid: string) {
 }
 
 function serializeUserRow(row: Record<string, unknown>) {
+  const displayName = String(row.display_name || 'Usuario');
+  const rawReportName = String(row.report_name || '').trim();
   return {
     uid: String(row.uid),
     username: String(row.username),
-    displayName: String(row.display_name),
+    displayName,
+    reportName: rawReportName || `Reporte financiero — ${displayName}`,
     email: String(row.email),
-    currency: String(row.currency),
+    currency: String(row.currency || 'PEN'),
     monthlyIncomeGoal: Number(row.monthly_income_goal) || 0,
-    isAdmin: Number(row.is_admin) === 1,
+    isAdmin: Number(row.is_admin) === 1 || String(row.uid) === ADMIN_UID,
+    isActive: Number(row.is_active ?? 1) === 1,
+    createdAt: String(row.created_at || ''),
   };
 }
 
@@ -510,13 +556,14 @@ app.post('/api/auth/claim-admin', (req, res) => {
   const result = db
     .prepare(
       `INSERT OR IGNORE INTO users
-        (uid, username, display_name, email, password_hash, password_salt, is_admin, currency, monthly_income_goal, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, 1, 'PEN', 0, ?, ?)`
+        (uid, username, display_name, report_name, email, password_hash, password_salt, is_admin, is_active, created_by, currency, monthly_income_goal, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, 1, 1, 'self_claim', 'PEN', 0, ?, ?)`
     )
     .run(
       ADMIN_UID,
       ADMIN_USERNAME,
       displayName,
+      `Reporte financiero — ${displayName}`,
       `${ADMIN_USERNAME}@caudal.local`,
       hash,
       salt,
@@ -540,48 +587,12 @@ app.post('/api/auth/claim-admin', (req, res) => {
   });
 });
 
-app.post('/api/auth/register', (req, res) => {
-  const username = clampStr(req.body?.username, 40).toLowerCase();
-  const password = typeof req.body?.password === 'string' ? req.body.password : '';
-  const displayName = clampStr(req.body?.displayName, 80) || username;
-
-  if (!/^[a-z0-9._@-]{3,40}$/.test(username)) {
-    res.status(400).json({
-      error: 'El usuario debe tener entre 3 y 40 caracteres (letras, números, punto, guion o @).',
-    });
-    return;
-  }
-  if (username === ADMIN_USERNAME) {
-    res.status(409).json({
-      error: `El usuario «${ADMIN_USERNAME}» está reservado para el administrador.`,
-    });
-    return;
-  }
-  if (password.length < 4 || password.length > 128) {
-    res.status(400).json({ error: 'La contraseña debe tener entre 4 y 128 caracteres.' });
-    return;
-  }
-
-  const existing = db.prepare('SELECT uid FROM users WHERE username = ?').get(username);
-  if (existing) {
-    res.status(409).json({ error: 'Este nombre de usuario ya está registrado.' });
-    return;
-  }
-
-  const uid = makeId('usr');
-  const { hash, salt } = hashPassword(password);
-  const now = new Date().toISOString();
-  const email = username.includes('@') ? username : `${username}@caudal.local`;
-
-  db.prepare(
-    `INSERT INTO users
-      (uid, username, display_name, email, password_hash, password_salt, is_admin, currency, monthly_income_goal, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, 0, 'PEN', 0, ?, ?)`
-  ).run(uid, username, displayName, email, hash, salt, now, now);
-
-  const token = signSessionToken(uid, username, false);
-  const workspace = getWorkspaceSnapshot(uid);
-  res.status(201).json({ token, user: workspace!.profile, workspace });
+// Public self-registration is disabled: only the administrator can create personal users
+app.post('/api/auth/register', (_req, res) => {
+  res.status(403).json({
+    error:
+      'El registro público está deshabilitado. Solo el administrador puede crear cuentas de usuario.',
+  });
 });
 
 app.post('/api/auth/login', (req, res) => {
@@ -662,6 +673,13 @@ app.post('/api/auth/login', (req, res) => {
     return;
   }
 
+  if (Number(userRow.is_active ?? 1) !== 1 && Number(userRow.is_admin) !== 1) {
+    res.status(403).json({
+      error: 'Esta cuenta se encuentra desactivada. Comunícate con el administrador.',
+    });
+    return;
+  }
+
   clearFailedAttempts(rateKey);
   const uid = String(userRow.uid);
   const token = signSessionToken(uid, String(userRow.username), Number(userRow.is_admin) === 1);
@@ -711,6 +729,170 @@ app.post('/api/auth/change-password', requireAuth, (req: AuthedRequest, res) => 
     'UPDATE users SET password_hash = ?, password_salt = ?, updated_at = ? WHERE uid = ?'
   ).run(hash, salt, now, uid);
 
+  res.json({ ok: true });
+});
+
+// --- Admin User Management Endpoints (strictly admin-only; never exposes other users' financial records) ---
+app.get('/api/admin/users', requireAuth, requireAdmin, (_req: AuthedRequest, res) => {
+  const rows = db
+    .prepare(
+      `SELECT uid, username, display_name, report_name, email, currency, monthly_income_goal, is_admin, is_active, created_at
+       FROM users
+       ORDER BY is_admin DESC, created_at DESC`
+    )
+    .all() as Record<string, unknown>[];
+  res.json({
+    users: rows.map(serializeUserRow),
+  });
+});
+
+app.post('/api/admin/users', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
+  const username = clampStr(req.body?.username, 40).toLowerCase();
+  const password = typeof req.body?.password === 'string' ? req.body.password : '';
+  const displayName = clampStr(req.body?.displayName, 80);
+  const currency = VALID_CURRENCIES.has(req.body?.currency) ? req.body.currency : 'PEN';
+  const rawReportName = clampStr(req.body?.reportName, 100);
+
+  if (!displayName) {
+    res.status(400).json({ error: 'Ingresa el nombre de la persona.' });
+    return;
+  }
+  if (!/^[a-z0-9._@-]{3,40}$/.test(username)) {
+    res.status(400).json({
+      error: 'El usuario debe tener entre 3 y 40 caracteres (letras, números, punto, guion o @).',
+    });
+    return;
+  }
+  if (username === ADMIN_USERNAME) {
+    res.status(409).json({
+      error: `El usuario «${ADMIN_USERNAME}» está reservado para el administrador.`,
+    });
+    return;
+  }
+  if (password.length < 4 || password.length > 128) {
+    res.status(400).json({ error: 'La contraseña debe tener entre 4 y 128 caracteres.' });
+    return;
+  }
+
+  const existing = db.prepare('SELECT uid FROM users WHERE username = ?').get(username);
+  if (existing) {
+    res.status(409).json({ error: 'Ese nombre de usuario ya existe. Elige otro.' });
+    return;
+  }
+
+  const uid = makeId('usr');
+  const { hash, salt } = hashPassword(password);
+  const now = new Date().toISOString();
+  const email = username.includes('@') ? username : `${username}@caudal.local`;
+  const reportName = rawReportName || `Reporte financiero — ${displayName}`;
+
+  db.prepare(
+    `INSERT INTO users
+      (uid, username, display_name, report_name, email, password_hash, password_salt, is_admin, is_active, created_by, currency, monthly_income_goal, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, 0, 1, ?, ?, 0, ?, ?)`
+  ).run(
+    uid,
+    username,
+    displayName,
+    reportName,
+    email,
+    hash,
+    salt,
+    req.authUser!.uid,
+    currency,
+    now,
+    now
+  );
+
+  const created = db
+    .prepare(
+      `SELECT uid, username, display_name, report_name, email, currency, monthly_income_goal, is_admin, is_active, created_at
+       FROM users WHERE uid = ?`
+    )
+    .get(uid) as Record<string, unknown>;
+  res.status(201).json({ user: serializeUserRow(created) });
+});
+
+app.put('/api/admin/users/:uid', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
+  const targetUid = clampStr(req.params.uid, 128);
+  const existing = db.prepare('SELECT * FROM users WHERE uid = ?').get(targetUid) as
+    | Record<string, unknown>
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Usuario no encontrado.' });
+    return;
+  }
+
+  const targetIsAdmin = Number(existing.is_admin) === 1 || targetUid === ADMIN_UID;
+  const displayName = clampStr(req.body?.displayName, 80) || String(existing.display_name);
+  const rawReportName = clampStr(req.body?.reportName, 100);
+  const reportName = rawReportName || `Reporte financiero — ${displayName}`;
+  const currency = VALID_CURRENCIES.has(req.body?.currency)
+    ? req.body.currency
+    : String(existing.currency || 'PEN');
+  const nextActive = targetIsAdmin ? 1 : req.body?.isActive === false ? 0 : 1;
+  const now = new Date().toISOString();
+
+  db.prepare(
+    `UPDATE users
+     SET display_name = ?, report_name = ?, currency = ?, is_active = ?, updated_at = ?
+     WHERE uid = ?`
+  ).run(displayName, reportName, currency, nextActive, now, targetUid);
+
+  const updated = db
+    .prepare(
+      `SELECT uid, username, display_name, report_name, email, currency, monthly_income_goal, is_admin, is_active, created_at
+       FROM users WHERE uid = ?`
+    )
+    .get(targetUid) as Record<string, unknown>;
+  res.json({ user: serializeUserRow(updated) });
+});
+
+app.post('/api/admin/users/:uid/reset-password', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
+  const targetUid = clampStr(req.params.uid, 128);
+  const newPassword = typeof req.body?.newPassword === 'string' ? req.body.newPassword : '';
+  if (newPassword.length < 4 || newPassword.length > 128) {
+    res.status(400).json({ error: 'La contraseña debe tener entre 4 y 128 caracteres.' });
+    return;
+  }
+  if (targetUid === ADMIN_UID && getEnvAdminPassword().length > 0) {
+    res.status(400).json({
+      error: 'La contraseña del administrador está definida en las variables de entorno.',
+    });
+    return;
+  }
+  const existing = db.prepare('SELECT uid FROM users WHERE uid = ?').get(targetUid);
+  if (!existing) {
+    res.status(404).json({ error: 'Usuario no encontrado.' });
+    return;
+  }
+  const { hash, salt } = hashPassword(newPassword);
+  const now = new Date().toISOString();
+  db.prepare(
+    'UPDATE users SET password_hash = ?, password_salt = ?, updated_at = ? WHERE uid = ?'
+  ).run(hash, salt, now, targetUid);
+
+  res.json({ ok: true });
+});
+
+app.delete('/api/admin/users/:uid', requireAuth, requireAdmin, (req: AuthedRequest, res) => {
+  const targetUid = clampStr(req.params.uid, 128);
+  if (targetUid === ADMIN_UID || targetUid === req.authUser!.uid) {
+    res.status(400).json({ error: 'No se puede eliminar la cuenta del administrador.' });
+    return;
+  }
+  const existing = db.prepare('SELECT uid, is_admin FROM users WHERE uid = ?').get(targetUid) as
+    | { uid: string; is_admin: number }
+    | undefined;
+  if (!existing) {
+    res.status(404).json({ error: 'Usuario no encontrado.' });
+    return;
+  }
+  if (Number(existing.is_admin) === 1) {
+    res.status(400).json({ error: 'No se puede eliminar una cuenta de administrador.' });
+    return;
+  }
+  db.prepare('DELETE FROM users WHERE uid = ?').run(targetUid);
   res.json({ ok: true });
 });
 
@@ -839,13 +1021,15 @@ app.delete('/api/periods/:id', requireAuth, (req: AuthedRequest, res) => {
 app.put('/api/profile', requireAuth, (req: AuthedRequest, res) => {
   const uid = req.authUser!.uid;
   const displayName = clampStr(req.body?.displayName, 80) || 'Usuario';
+  const rawReportName = clampStr(req.body?.reportName, 100);
+  const reportName = rawReportName || `Reporte financiero — ${displayName}`;
   const currency = VALID_CURRENCIES.has(req.body?.currency) ? req.body.currency : 'PEN';
   const goal = Math.max(0, Math.min(999999999, Number(req.body?.monthlyIncomeGoal) || 0));
   const now = new Date().toISOString();
 
   db.prepare(
-    'UPDATE users SET display_name = ?, currency = ?, monthly_income_goal = ?, updated_at = ? WHERE uid = ?'
-  ).run(displayName, currency, goal, now, uid);
+    'UPDATE users SET display_name = ?, report_name = ?, currency = ?, monthly_income_goal = ?, updated_at = ? WHERE uid = ?'
+  ).run(displayName, reportName, currency, goal, now, uid);
 
   const row = db.prepare('SELECT * FROM users WHERE uid = ?').get(uid) as Record<string, unknown>;
   res.json({ profile: serializeUserRow(row) });
@@ -866,9 +1050,29 @@ app.post('/api/transactions', requireAuth, (req: AuthedRequest, res) => {
     return;
   }
 
-  const periodId = clampStr(body.periodId, 64).replace(/[^a-zA-Z0-9_-]/g, '');
-  const budgetId = clampStr(body.budgetId, 64).replace(/[^a-zA-Z0-9_-]/g, '');
-  const budgetName = clampStr(body.budgetName, 64);
+  let periodId = clampStr(body.periodId, 64).replace(/[^a-zA-Z0-9_-]/g, '');
+  let budgetId = clampStr(body.budgetId, 64).replace(/[^a-zA-Z0-9_-]/g, '');
+  let budgetName = clampStr(body.budgetName, 64);
+
+  // Enforce strict ownership on referenced periodId and budgetId
+  if (periodId) {
+    const ownedPeriod = db
+      .prepare('SELECT id FROM periods WHERE id = ? AND user_id = ?')
+      .get(periodId, uid);
+    if (!ownedPeriod) periodId = '';
+  }
+  if (budgetId) {
+    const ownedBudget = db
+      .prepare('SELECT id, category_name FROM budgets WHERE id = ? AND user_id = ?')
+      .get(budgetId, uid) as { id: string; category_name: string } | undefined;
+    if (!ownedBudget) {
+      budgetId = '';
+      budgetName = '';
+    } else if (!budgetName) {
+      budgetName = String(ownedBudget.category_name);
+    }
+  }
+
   const concept = clampStr(body.concept, 140) || 'Movimiento';
   const categoryId = clampStr(body.categoryId, 64).replace(/[^a-zA-Z0-9_-]/g, '_') || 'cat_otros_gastos';
   const categoryName = clampStr(body.categoryName, 64) || 'Otros';
@@ -937,9 +1141,28 @@ app.put('/api/transactions/:id', requireAuth, (req: AuthedRequest, res) => {
     return;
   }
 
-  const periodId = clampStr(body.periodId, 64).replace(/[^a-zA-Z0-9_-]/g, '');
-  const budgetId = clampStr(body.budgetId, 64).replace(/[^a-zA-Z0-9_-]/g, '');
-  const budgetName = clampStr(body.budgetName, 64);
+  let periodId = clampStr(body.periodId, 64).replace(/[^a-zA-Z0-9_-]/g, '');
+  let budgetId = clampStr(body.budgetId, 64).replace(/[^a-zA-Z0-9_-]/g, '');
+  let budgetName = clampStr(body.budgetName, 64);
+
+  if (periodId) {
+    const ownedPeriod = db
+      .prepare('SELECT id FROM periods WHERE id = ? AND user_id = ?')
+      .get(periodId, uid);
+    if (!ownedPeriod) periodId = '';
+  }
+  if (budgetId) {
+    const ownedBudget = db
+      .prepare('SELECT id, category_name FROM budgets WHERE id = ? AND user_id = ?')
+      .get(budgetId, uid) as { id: string; category_name: string } | undefined;
+    if (!ownedBudget) {
+      budgetId = '';
+      budgetName = '';
+    } else if (!budgetName) {
+      budgetName = String(ownedBudget.category_name);
+    }
+  }
+
   const concept = clampStr(body.concept, 140) || 'Movimiento';
   const categoryId = clampStr(body.categoryId, 64).replace(/[^a-zA-Z0-9_-]/g, '_') || 'cat_otros_gastos';
   const categoryName = clampStr(body.categoryName, 64) || 'Otros';

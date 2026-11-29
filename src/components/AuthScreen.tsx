@@ -1,7 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import {
   sendEmailVerification,
-  signInWithPopup,
   signOut,
   User,
 } from 'firebase/auth';
@@ -16,7 +15,7 @@ import {
   ShieldCheck,
   User as UserIcon,
 } from 'lucide-react';
-import { auth, googleProvider } from '../lib/firebase';
+import { auth } from '../lib/firebase';
 import {
   claimAdminAccount,
   fetchAuthStatus,
@@ -24,7 +23,6 @@ import {
   LocalUser,
   LocalWorkspaceData,
   loginLocalAccount,
-  registerLocalAccount,
 } from '../lib/localApi';
 
 import authEditorialImg from '../assets/images/auth_finance_editorial_1795884677150.jpg';
@@ -43,7 +41,7 @@ export function AuthScreen({
   onLocalAuthSuccess,
 }: AuthScreenProps) {
   const [authStatus, setAuthStatus] = useState<LocalAuthStatus | null>(null);
-  const [mode, setMode] = useState<'claim_admin' | 'login' | 'register'>('login');
+  const [mode, setMode] = useState<'claim_admin' | 'login'>('login');
 
   const [displayName, setDisplayName] = useState('');
   const [username, setUsername] = useState('');
@@ -116,30 +114,10 @@ export function AuthScreen({
       return;
     }
 
-    if (mode === 'register') {
-      if (!displayName.trim()) {
-        setError('Ingresa tu nombre visible.');
-        return;
-      }
-      if (password !== confirmPassword) {
-        setError('Las contraseñas no coinciden.');
-        return;
-      }
-    }
-
     setLoading(true);
     try {
-      if (mode === 'login') {
-        const res = await loginLocalAccount(cleanUser, password);
-        onLocalAuthSuccess(res.user, res.workspace);
-      } else {
-        const res = await registerLocalAccount({
-          username: cleanUser,
-          password,
-          displayName: displayName.trim(),
-        });
-        onLocalAuthSuccess(res.user, res.workspace);
-      }
+      const res = await loginLocalAccount(cleanUser, password);
+      onLocalAuthSuccess(res.user, res.workspace);
     } catch (err: unknown) {
       const apiErr = err as Error & { code?: string };
       if (apiErr.code === 'ADMIN_NOT_CLAIMED') {
@@ -147,24 +125,6 @@ export function AuthScreen({
         setConfirmPassword('');
       }
       setError(apiErr.message || 'No se pudo iniciar sesión.');
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  const handleGoogleSignIn = async () => {
-    setError(null);
-    setNotice(null);
-    setLoading(true);
-    try {
-      await signInWithPopup(auth, googleProvider);
-    } catch (err: unknown) {
-      const code = (err as { code?: string })?.code || '';
-      if (code === 'auth/popup-closed-by-user') {
-        setError('Se cerró la ventana de Google antes de completar el acceso.');
-      } else {
-        setError('No se pudo completar el inicio de sesión con Google.');
-      }
     } finally {
       setLoading(false);
     }
@@ -224,24 +184,24 @@ export function AuthScreen({
 
         <div className="relative z-10 max-w-lg space-y-6">
           <h1 className="font-display text-4xl font-semibold leading-tight tracking-tight text-white text-balance">
-            Tus finanzas personales, claras y protegidas en un solo lugar.
+            Un reporte financiero privado para cada persona.
           </h1>
           <p className="text-base text-slate-200 leading-relaxed">
-            Registra cada gasto e ingreso con Yape, Plin, SIP, efectivo o tarjetas, controla tus presupuestos mensuales y exporta reportes listos en PDF o Excel.
+            Controla períodos con fecha de inicio y fin, presupuestos como etiquetas con descuento automático y exportación completa a Excel o PDF con aislamiento total por usuario.
           </p>
 
           <div className="pt-4 border-t border-white/15 grid grid-cols-3 gap-6 text-sm">
             <div>
-              <p className="font-medium text-white">Acceso privado</p>
-              <p className="text-xs text-slate-300 mt-1">Credenciales cifradas en servidor</p>
+              <p className="font-medium text-white">Aislamiento total</p>
+              <p className="text-xs text-slate-300 mt-1">Nadie ve los datos de otra persona</p>
             </div>
             <div>
-              <p className="font-medium text-white">Control mensual</p>
-              <p className="text-xs text-slate-300 mt-1">Presupuestos y alertas</p>
+              <p className="font-medium text-white">Alta administrada</p>
+              <p className="text-xs text-slate-300 mt-1">Solo el administrador crea cuentas</p>
             </div>
             <div>
               <p className="font-medium text-white">Reportes reales</p>
-              <p className="text-xs text-slate-300 mt-1">Descarga en PDF y Excel</p>
+              <p className="text-xs text-slate-300 mt-1">Descarga en Excel y PDF</p>
             </div>
           </div>
         </div>
@@ -316,27 +276,20 @@ export function AuthScreen({
             <div className="space-y-6">
               <div>
                 <h2 className="font-display text-2xl font-semibold text-slate-900 tracking-tight">
-                  {mode === 'claim_admin' && `Activar usuario «${adminName}»`}
-                  {mode === 'login' && 'Inicia sesión en tu cuenta'}
-                  {mode === 'register' && 'Crea una cuenta nueva'}
+                  {mode === 'claim_admin'
+                    ? `Activar administrador «${adminName}»`
+                    : 'Inicia sesión en tu reporte'}
                 </h2>
                 <p className="text-sm text-slate-500 mt-1.5">
-                  {mode === 'claim_admin' &&
-                    `Primer acceso: define la contraseña para el usuario «${adminName}». Quedará cifrada en el servidor y este paso se bloqueará automáticamente.`}
-                  {mode === 'login' &&
-                    'Ingresa tu usuario y contraseña para acceder a tus registros financieros.'}
-                  {mode === 'register' &&
-                    'Crea tu propio usuario y contraseña para mantener tus finanzas privadas.'}
+                  {mode === 'claim_admin'
+                    ? `Primer acceso: define la contraseña del administrador «${adminName}». Luego podrás crear los usuarios para cada persona desde la pestaña Usuarios.`
+                    : 'Ingresa el usuario y contraseña asignados para acceder a tu reporte financiero privado.'}
                 </p>
               </div>
 
-              {/* Mode Switcher */}
-              <div
-                className={`grid gap-1 p-1 bg-slate-100 rounded-lg ${
-                  showClaimTab ? 'grid-cols-3' : 'grid-cols-2'
-                }`}
-              >
-                {showClaimTab && (
+              {/* Mode Switcher — only shown on first run before admin password is claimed */}
+              {showClaimTab && (
+                <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-lg">
                   <button
                     type="button"
                     onClick={() => {
@@ -353,38 +306,23 @@ export function AuthScreen({
                   >
                     Activar {adminName}
                   </button>
-                )}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMode('login');
-                    setError(null);
-                    setNotice(null);
-                  }}
-                  className={`py-2 px-2 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                    mode === 'login'
-                      ? 'bg-white text-slate-900 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  Iniciar sesión
-                </button>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setMode('register');
-                    setError(null);
-                    setNotice(null);
-                  }}
-                  className={`py-2 px-2 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
-                    mode === 'register'
-                      ? 'bg-white text-slate-900 shadow-sm'
-                      : 'text-slate-600 hover:text-slate-900'
-                  }`}
-                >
-                  Crear cuenta
-                </button>
-              </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMode('login');
+                      setError(null);
+                      setNotice(null);
+                    }}
+                    className={`py-2 px-2 text-xs font-medium rounded-md transition-colors cursor-pointer whitespace-nowrap ${
+                      mode === 'login'
+                        ? 'bg-white text-slate-900 shadow-sm'
+                        : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Iniciar sesión
+                  </button>
+                </div>
+              )}
 
               {error && (
                 <div className="flex items-start gap-2.5 p-3.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800">
@@ -435,24 +373,6 @@ export function AuthScreen({
                   </>
                 )}
 
-                {mode === 'register' && (
-                  <div>
-                    <label htmlFor="auth-name" className="block text-xs font-medium text-slate-700 mb-1.5">
-                      Nombre visible
-                    </label>
-                    <input
-                      id="auth-name"
-                      type="text"
-                      value={displayName}
-                      onChange={(e) => setDisplayName(e.target.value)}
-                      placeholder="Ej. María Torres"
-                      maxLength={80}
-                      required
-                      className="w-full px-3.5 py-2.5 text-sm border border-slate-200 rounded-lg bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
-                    />
-                  </div>
-                )}
-
                 {mode !== 'claim_admin' && (
                   <div>
                     <label htmlFor="auth-username" className="block text-xs font-medium text-slate-700 mb-1.5">
@@ -466,7 +386,7 @@ export function AuthScreen({
                         autoComplete="username"
                         value={username}
                         onChange={(e) => setUsername(e.target.value)}
-                        placeholder={mode === 'login' ? 'Ej. admin' : 'Ej. miusuario'}
+                        placeholder="Ej. admin o tu usuario asignado"
                         required
                         className="w-full pl-9 pr-3.5 py-2.5 text-sm border border-slate-200 rounded-lg bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
                       />
@@ -476,7 +396,7 @@ export function AuthScreen({
 
                 <div>
                   <label htmlFor="auth-password" className="block text-xs font-medium text-slate-700 mb-1.5">
-                    {mode === 'claim_admin' ? 'Elige tu contraseña' : 'Contraseña'}
+                    {mode === 'claim_admin' ? 'Elige la contraseña del administrador' : 'Contraseña'}
                   </label>
                   <div className="relative">
                     <Lock className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
@@ -501,7 +421,7 @@ export function AuthScreen({
                   </div>
                 </div>
 
-                {(mode === 'register' || mode === 'claim_admin') && (
+                {mode === 'claim_admin' && (
                   <div>
                     <label htmlFor="auth-confirm" className="block text-xs font-medium text-slate-700 mb-1.5">
                       Confirmar contraseña
@@ -531,48 +451,18 @@ export function AuthScreen({
                     ? 'Verificando...'
                     : mode === 'claim_admin'
                     ? `Activar ${adminName} e ingresar`
-                    : mode === 'login'
-                    ? 'Ingresar'
-                    : 'Crear cuenta e ingresar'}
+                    : 'Ingresar a mi reporte'}
                 </button>
               </form>
 
-              <div className="relative flex items-center py-1">
-                <div className="flex-grow border-t border-slate-200" />
-                <span className="shrink-0 mx-3 text-xs text-slate-400">o sincroniza en la nube con</span>
-                <div className="flex-grow border-t border-slate-200" />
+              <div className="pt-4 border-t border-slate-100">
+                <div className="flex items-start gap-2.5 p-3.5 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-600 leading-relaxed">
+                  <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                  <span>
+                    Las cuentas son creadas exclusivamente por el administrador. Cada persona tiene acceso únicamente a su propio reporte financiero privado.
+                  </span>
+                </div>
               </div>
-
-              <button
-                type="button"
-                onClick={handleGoogleSignIn}
-                disabled={loading}
-                className="w-full inline-flex items-center justify-center gap-2.5 py-2.5 px-4 rounded-lg border border-slate-200 bg-white text-slate-700 text-sm font-medium hover:bg-slate-50 transition-colors disabled:opacity-60 cursor-pointer"
-              >
-                <svg className="w-4 h-4" viewBox="0 0 24 24" aria-hidden="true">
-                  <path
-                    fill="#4285F4"
-                    d="M22.56 12.25c0-.78-.07-1.53-.2-2.25H12v4.26h5.92c-.26 1.37-1.04 2.53-2.21 3.31v2.77h3.57c2.08-1.92 3.28-4.74 3.28-8.09z"
-                  />
-                  <path
-                    fill="#34A853"
-                    d="M12 23c2.97 0 5.46-.98 7.28-2.66l-3.57-2.77c-.98.66-2.23 1.06-3.71 1.06-2.86 0-5.29-1.93-6.16-4.53H2.18v2.84C3.99 20.53 7.7 23 12 23z"
-                  />
-                  <path
-                    fill="#FBBC05"
-                    d="M5.84 14.09c-.22-.66-.35-1.36-.35-2.09s.13-1.43.35-2.09V7.07H2.18C1.43 8.55 1 10.22 1 12s.43 3.45 1.18 4.93l2.85-2.22.81-.62z"
-                  />
-                  <path
-                    fill="#EA4335"
-                    d="M12 5.38c1.62 0 3.06.56 4.21 1.64l3.15-3.15C17.45 2.09 14.97 1 12 1 7.7 1 3.99 3.47 2.18 7.07l3.66 2.84c.87-2.6 3.3-4.53 6.16-4.53z"
-                  />
-                </svg>
-                Continuar con Google
-              </button>
-
-              <p className="text-xs text-slate-400 text-center pt-1">
-                Solo tú puedes consultar y gestionar tus registros financieros.
-              </p>
             </div>
           )}
         </div>

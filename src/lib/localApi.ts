@@ -42,7 +42,23 @@ export interface LocalAuthStatus {
 
 export interface LocalUser extends UserProfile {
   username: string;
+  reportName: string;
   isAdmin: boolean;
+  isActive: boolean;
+  createdAtISO?: string;
+}
+
+export interface ManagedUserAccount {
+  uid: string;
+  username: string;
+  displayName: string;
+  reportName: string;
+  email: string;
+  currency: CurrencyCode;
+  monthlyIncomeGoal: number;
+  isAdmin: boolean;
+  isActive: boolean;
+  createdAt: string;
 }
 
 export interface LocalWorkspaceData {
@@ -59,10 +75,13 @@ interface StoredLocalAccount {
   uid: string;
   username: string;
   displayName: string;
+  reportName?: string;
   email: string;
   passwordHashHex: string;
   saltHex: string;
   isAdmin: boolean;
+  isActive?: boolean;
+  createdAtISO?: string;
   currency: CurrencyCode;
   monthlyIncomeGoal: number;
   periods?: Period[];
@@ -125,6 +144,16 @@ async function idbPutAccount(account: StoredLocalAccount): Promise<void> {
   });
 }
 
+async function idbDeleteAccount(uid: string): Promise<void> {
+  const db = await openVaultDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(IDB_STORE, 'readwrite');
+    tx.objectStore(IDB_STORE).delete(uid);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
 function bytesToHex(bytes: Uint8Array): string {
   return Array.from(bytes)
     .map((b) => b.toString(16).padStart(2, '0'))
@@ -180,15 +209,33 @@ function constantTimeHexEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
+function accountToManagedSummary(acc: StoredLocalAccount): ManagedUserAccount {
+  return {
+    uid: acc.uid,
+    username: acc.username,
+    displayName: acc.displayName,
+    reportName: (acc.reportName || '').trim() || `Reporte financiero — ${acc.displayName}`,
+    email: acc.email,
+    currency: acc.currency || 'PEN',
+    monthlyIncomeGoal: acc.monthlyIncomeGoal || 0,
+    isAdmin: Boolean(acc.isAdmin),
+    isActive: acc.isActive !== false,
+    createdAt: acc.createdAtISO || new Date().toISOString(),
+  };
+}
+
 function accountToWorkspace(acc: StoredLocalAccount): LocalWorkspaceData {
   const profile: LocalUser = {
     uid: acc.uid,
     username: acc.username,
     displayName: acc.displayName,
+    reportName: (acc.reportName || '').trim() || `Reporte financiero — ${acc.displayName}`,
     email: acc.email,
     currency: acc.currency,
     monthlyIncomeGoal: acc.monthlyIncomeGoal,
     isAdmin: acc.isAdmin,
+    isActive: acc.isActive !== false,
+    createdAtISO: acc.createdAtISO,
   };
   const normalizedTxs: Transaction[] = [...(acc.transactions || [])]
     .map((t) => ({
@@ -227,7 +274,18 @@ async function requireStaticAccount(): Promise<StoredLocalAccount> {
   if (!acc) {
     throw new Error('Cuenta no encontrada en este navegador.');
   }
+  if (!acc.isAdmin && acc.isActive === false) {
+    throw new Error('Tu cuenta está desactivada. Comunícate con el administrador.');
+  }
   if (!acc.periods) acc.periods = [];
+  return acc;
+}
+
+async function requireStaticAdmin(): Promise<StoredLocalAccount> {
+  const acc = await requireStaticAccount();
+  if (!acc.isAdmin) {
+    throw new Error('Acceso denegado. Solo el administrador puede gestionar usuarios.');
+  }
   return acc;
 }
 
@@ -355,73 +413,18 @@ export async function claimAdminAccount(
   }
 
   const { hashHex, saltHex } = await hashPasswordBrowser(password);
+  const safeName = (displayName || '').trim().slice(0, LIMITS.DISPLAY_NAME_MAX) || 'Administrador';
   const account: StoredLocalAccount = {
     uid: STATIC_ADMIN_UID,
     username: STATIC_ADMIN_USERNAME,
-    displayName: (displayName || '').trim().slice(0, LIMITS.DISPLAY_NAME_MAX) || 'Administrador',
+    displayName: safeName,
+    reportName: `Reporte financiero — ${safeName}`,
     email: 'admin@caudal.local',
     passwordHashHex: hashHex,
     saltHex,
     isAdmin: true,
-    currency: 'PEN',
-    monthlyIncomeGoal: 0,
-    periods: [],
-    transactions: [],
-    budgets: [],
-    tags: [],
-    categories: [],
-  };
-  await idbPutAccount(account);
-  staticActiveUid = account.uid;
-  const workspace = accountToWorkspace(account);
-  return { token: 'browser_session', user: workspace.profile, workspace };
-}
-
-export async function registerLocalAccount(input: {
-  username: string;
-  password: string;
-  displayName: string;
-}): Promise<{ token: string; user: LocalUser; workspace?: LocalWorkspaceData }> {
-  if (await isServerBackendAvailable()) {
-    const res = await apiRequest<{
-      token: string;
-      user: LocalUser;
-      workspace?: LocalWorkspaceData;
-    }>('/api/auth/register', {
-      method: 'POST',
-      body: JSON.stringify(input),
-    });
-    setLocalAuthToken(res.token);
-    return res;
-  }
-
-  const username = input.username.trim().toLowerCase();
-  if (!/^[a-z0-9._@-]{3,40}$/.test(username)) {
-    throw new Error(
-      'El usuario debe tener entre 3 y 40 caracteres (letras, números, punto, guion o @).'
-    );
-  }
-  if (username === STATIC_ADMIN_USERNAME) {
-    throw new Error('El usuario «admin» está reservado para el administrador.');
-  }
-  if (input.password.length < 4 || input.password.length > 128) {
-    throw new Error('La contraseña debe tener entre 4 y 128 caracteres.');
-  }
-
-  const all = await idbGetAllAccounts();
-  if (all.some((a) => a.username === username)) {
-    throw new Error('Este nombre de usuario ya está registrado en este navegador.');
-  }
-
-  const { hashHex, saltHex } = await hashPasswordBrowser(input.password);
-  const account: StoredLocalAccount = {
-    uid: generateDocId('usr'),
-    username,
-    displayName: input.displayName.trim().slice(0, LIMITS.DISPLAY_NAME_MAX) || username,
-    email: username.includes('@') ? username : `${username}@caudal.local`,
-    passwordHashHex: hashHex,
-    saltHex,
-    isAdmin: false,
+    isActive: true,
+    createdAtISO: new Date().toISOString(),
     currency: 'PEN',
     monthlyIncomeGoal: 0,
     periods: [],
@@ -471,10 +474,171 @@ export async function loginLocalAccount(
   if (!constantTimeHexEqual(hashHex, found.passwordHashHex)) {
     throw new Error('Usuario o contraseña incorrectos.');
   }
+  if (!found.isAdmin && found.isActive === false) {
+    throw new Error('Esta cuenta se encuentra desactivada. Comunícate con el administrador.');
+  }
 
   staticActiveUid = found.uid;
   const workspace = accountToWorkspace(found);
   return { token: 'browser_session', user: workspace.profile, workspace };
+}
+
+// --- Admin User Management (strictly admin-only; never reads another user's financial data) ---
+export async function listManagedUsers(): Promise<ManagedUserAccount[]> {
+  if (await isServerBackendAvailable()) {
+    const res = await apiRequest<{ users: ManagedUserAccount[] }>('/api/admin/users');
+    return res.users;
+  }
+  await requireStaticAdmin();
+  const all = await idbGetAllAccounts();
+  return all
+    .map(accountToManagedSummary)
+    .sort((a, b) => {
+      if (a.isAdmin !== b.isAdmin) return a.isAdmin ? -1 : 1;
+      return b.createdAt.localeCompare(a.createdAt);
+    });
+}
+
+export async function createManagedUser(input: {
+  displayName: string;
+  username: string;
+  password: string;
+  reportName?: string;
+  currency?: CurrencyCode;
+}): Promise<ManagedUserAccount> {
+  if (await isServerBackendAvailable()) {
+    const res = await apiRequest<{ user: ManagedUserAccount }>('/api/admin/users', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    return res.user;
+  }
+
+  await requireStaticAdmin();
+  const displayName = input.displayName.trim().slice(0, LIMITS.DISPLAY_NAME_MAX);
+  const username = input.username.trim().toLowerCase();
+  if (!displayName) {
+    throw new Error('Ingresa el nombre de la persona.');
+  }
+  if (!/^[a-z0-9._@-]{3,40}$/.test(username)) {
+    throw new Error(
+      'El usuario debe tener entre 3 y 40 caracteres (letras, números, punto, guion o @).'
+    );
+  }
+  if (username === STATIC_ADMIN_USERNAME) {
+    throw new Error('El usuario «admin» está reservado para el administrador.');
+  }
+  if (input.password.length < 4 || input.password.length > 128) {
+    throw new Error('La contraseña debe tener entre 4 y 128 caracteres.');
+  }
+
+  const all = await idbGetAllAccounts();
+  if (all.some((a) => a.username === username)) {
+    throw new Error('Ese nombre de usuario ya existe. Elige otro.');
+  }
+
+  const { hashHex, saltHex } = await hashPasswordBrowser(input.password);
+  const reportName =
+    (input.reportName || '').trim().slice(0, 100) || `Reporte financiero — ${displayName}`;
+  const account: StoredLocalAccount = {
+    uid: generateDocId('usr'),
+    username,
+    displayName,
+    reportName,
+    email: username.includes('@') ? username : `${username}@caudal.local`,
+    passwordHashHex: hashHex,
+    saltHex,
+    isAdmin: false,
+    isActive: true,
+    createdAtISO: new Date().toISOString(),
+    currency: input.currency || 'PEN',
+    monthlyIncomeGoal: 0,
+    periods: [],
+    transactions: [],
+    budgets: [],
+    tags: [],
+    categories: [],
+  };
+  await idbPutAccount(account);
+  return accountToManagedSummary(account);
+}
+
+export async function updateManagedUser(
+  uid: string,
+  input: {
+    displayName: string;
+    reportName: string;
+    currency: CurrencyCode;
+    isActive: boolean;
+  }
+): Promise<ManagedUserAccount> {
+  if (await isServerBackendAvailable()) {
+    const res = await apiRequest<{ user: ManagedUserAccount }>(
+      `/api/admin/users/${encodeURIComponent(uid)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(input),
+      }
+    );
+    return res.user;
+  }
+
+  await requireStaticAdmin();
+  const target = await idbGetAccount(uid);
+  if (!target) {
+    throw new Error('Usuario no encontrado.');
+  }
+  const safeName = input.displayName.trim().slice(0, LIMITS.DISPLAY_NAME_MAX) || target.displayName;
+  target.displayName = safeName;
+  target.reportName =
+    input.reportName.trim().slice(0, 100) || `Reporte financiero — ${safeName}`;
+  target.currency = input.currency;
+  target.isActive = target.isAdmin ? true : Boolean(input.isActive);
+  await idbPutAccount(target);
+  return accountToManagedSummary(target);
+}
+
+export async function resetManagedUserPassword(uid: string, newPassword: string): Promise<void> {
+  if (await isServerBackendAvailable()) {
+    await apiRequest(`/api/admin/users/${encodeURIComponent(uid)}/reset-password`, {
+      method: 'POST',
+      body: JSON.stringify({ newPassword }),
+    });
+    return;
+  }
+
+  await requireStaticAdmin();
+  if (newPassword.length < 4 || newPassword.length > 128) {
+    throw new Error('La contraseña debe tener entre 4 y 128 caracteres.');
+  }
+  const target = await idbGetAccount(uid);
+  if (!target) {
+    throw new Error('Usuario no encontrado.');
+  }
+  const next = await hashPasswordBrowser(newPassword);
+  target.passwordHashHex = next.hashHex;
+  target.saltHex = next.saltHex;
+  await idbPutAccount(target);
+}
+
+export async function deleteManagedUser(uid: string): Promise<void> {
+  if (await isServerBackendAvailable()) {
+    await apiRequest(`/api/admin/users/${encodeURIComponent(uid)}`, {
+      method: 'DELETE',
+    });
+    return;
+  }
+
+  const admin = await requireStaticAdmin();
+  if (uid === STATIC_ADMIN_UID || uid === admin.uid) {
+    throw new Error('No se puede eliminar la cuenta del administrador.');
+  }
+  const target = await idbGetAccount(uid);
+  if (!target) return;
+  if (target.isAdmin) {
+    throw new Error('No se puede eliminar una cuenta de administrador.');
+  }
+  await idbDeleteAccount(uid);
 }
 
 export async function logoutLocalAccount(): Promise<void> {
@@ -525,6 +689,7 @@ export async function fetchLocalWorkspaceData(): Promise<LocalWorkspaceData> {
 
 export async function updateLocalProfile(updates: {
   displayName: string;
+  reportName?: string;
   currency: CurrencyCode;
   monthlyIncomeGoal: number;
 }): Promise<LocalUser> {
@@ -536,7 +701,10 @@ export async function updateLocalProfile(updates: {
     return res.profile;
   }
   const acc = await requireStaticAccount();
-  acc.displayName = updates.displayName.trim().slice(0, LIMITS.DISPLAY_NAME_MAX) || acc.displayName;
+  const safeName = updates.displayName.trim().slice(0, LIMITS.DISPLAY_NAME_MAX) || acc.displayName;
+  acc.displayName = safeName;
+  acc.reportName =
+    (updates.reportName || '').trim().slice(0, 100) || `Reporte financiero — ${safeName}`;
   acc.currency = updates.currency;
   acc.monthlyIncomeGoal = Math.max(0, Number(updates.monthlyIncomeGoal) || 0);
   await idbPutAccount(acc);
