@@ -65,9 +65,25 @@ db.exec(`
     updated_at TEXT NOT NULL
   );
 
+  CREATE TABLE IF NOT EXISTS periods (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    start_date TEXT NOT NULL,
+    end_date TEXT NOT NULL,
+    is_active INTEGER NOT NULL DEFAULT 1,
+    notes TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL,
+    FOREIGN KEY (user_id) REFERENCES users(uid) ON DELETE CASCADE
+  );
+
   CREATE TABLE IF NOT EXISTS transactions (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
+    period_id TEXT NOT NULL DEFAULT '',
+    budget_id TEXT NOT NULL DEFAULT '',
+    budget_name TEXT NOT NULL DEFAULT '',
     type TEXT NOT NULL,
     date TEXT NOT NULL,
     amount REAL NOT NULL,
@@ -88,11 +104,13 @@ db.exec(`
   CREATE TABLE IF NOT EXISTS budgets (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
+    period_id TEXT NOT NULL DEFAULT 'all',
     category_id TEXT NOT NULL,
     category_name TEXT NOT NULL,
     month TEXT NOT NULL,
     limit_amount REAL NOT NULL,
     alert_threshold INTEGER NOT NULL DEFAULT 80,
+    color TEXT NOT NULL DEFAULT 'emerald',
     notes TEXT NOT NULL,
     created_at TEXT NOT NULL,
     updated_at TEXT NOT NULL,
@@ -121,11 +139,28 @@ db.exec(`
     FOREIGN KEY (user_id) REFERENCES users(uid) ON DELETE CASCADE
   );
 
+  CREATE INDEX IF NOT EXISTS idx_periods_user ON periods(user_id, start_date DESC);
   CREATE INDEX IF NOT EXISTS idx_tx_user ON transactions(user_id, date DESC);
   CREATE INDEX IF NOT EXISTS idx_budgets_user ON budgets(user_id);
   CREATE INDEX IF NOT EXISTS idx_tags_user ON tags(user_id);
   CREATE INDEX IF NOT EXISTS idx_cats_user ON categories(user_id);
 `);
+
+// Safe migrations for existing SQLite databases created before period/budget-tag support
+const migrationStatements = [
+  "ALTER TABLE transactions ADD COLUMN period_id TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE transactions ADD COLUMN budget_id TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE transactions ADD COLUMN budget_name TEXT NOT NULL DEFAULT ''",
+  "ALTER TABLE budgets ADD COLUMN period_id TEXT NOT NULL DEFAULT 'all'",
+  "ALTER TABLE budgets ADD COLUMN color TEXT NOT NULL DEFAULT 'emerald'",
+];
+for (const stmt of migrationStatements) {
+  try {
+    db.exec(stmt);
+  } catch {
+    // Column already exists
+  }
+}
 
 // --- Password & Token Security Helpers ---
 function hashPassword(password: string, saltHex?: string): { hash: string; salt: string } {
@@ -323,6 +358,9 @@ function getWorkspaceSnapshot(uid: string) {
     | Record<string, unknown>
     | undefined;
   if (!userRow) return null;
+  const periods = db
+    .prepare('SELECT * FROM periods WHERE user_id = ? ORDER BY start_date DESC, created_at DESC')
+    .all(uid) as Record<string, unknown>[];
   const txs = db
     .prepare('SELECT * FROM transactions WHERE user_id = ? ORDER BY date DESC, created_at DESC')
     .all(uid) as Record<string, unknown>[];
@@ -337,6 +375,7 @@ function getWorkspaceSnapshot(uid: string) {
     .all(uid) as Record<string, unknown>[];
   return {
     profile: serializeUserRow(userRow),
+    periods: periods.map(serializePeriodRow),
     transactions: txs.map(serializeTxRow),
     budgets: budgets.map(serializeBudgetRow),
     tags: tags.map(serializeTagRow),
@@ -356,6 +395,18 @@ function serializeUserRow(row: Record<string, unknown>) {
   };
 }
 
+function serializePeriodRow(row: Record<string, unknown>) {
+  return {
+    id: String(row.id),
+    userId: String(row.user_id),
+    name: String(row.name),
+    startDate: String(row.start_date),
+    endDate: String(row.end_date),
+    isActive: Number(row.is_active) === 1,
+    notes: String(row.notes || ''),
+  };
+}
+
 function serializeTxRow(row: Record<string, unknown>) {
   let tags: string[] = [];
   try {
@@ -367,6 +418,9 @@ function serializeTxRow(row: Record<string, unknown>) {
   return {
     id: String(row.id),
     userId: String(row.user_id),
+    periodId: String(row.period_id || ''),
+    budgetId: String(row.budget_id || ''),
+    budgetName: String(row.budget_name || ''),
     type: String(row.type),
     date: String(row.date),
     amount: Number(row.amount),
@@ -386,11 +440,13 @@ function serializeBudgetRow(row: Record<string, unknown>) {
   return {
     id: String(row.id),
     userId: String(row.user_id),
+    periodId: String(row.period_id || 'all'),
     categoryId: String(row.category_id),
     categoryName: String(row.category_name),
     month: String(row.month),
     limitAmount: Number(row.limit_amount),
     alertThreshold: Number(row.alert_threshold),
+    color: VALID_COLORS.has(String(row.color)) ? String(row.color) : 'emerald',
     notes: String(row.notes || ''),
   };
 }
@@ -661,34 +717,123 @@ app.post('/api/auth/change-password', requireAuth, (req: AuthedRequest, res) => 
 // --- Protected Finance Data Endpoints ---
 app.get('/api/data', requireAuth, (req: AuthedRequest, res) => {
   const uid = req.authUser!.uid;
-  const userRow = db.prepare('SELECT * FROM users WHERE uid = ?').get(uid) as
-    | Record<string, unknown>
-    | undefined;
-  if (!userRow) {
+  const snapshot = getWorkspaceSnapshot(uid);
+  if (!snapshot) {
     res.status(404).json({ error: 'Cuenta no encontrada.' });
     return;
   }
+  res.json(snapshot);
+});
 
-  const txs = db
-    .prepare('SELECT * FROM transactions WHERE user_id = ? ORDER BY date DESC, created_at DESC')
-    .all(uid) as Record<string, unknown>[];
-  const budgets = db
-    .prepare('SELECT * FROM budgets WHERE user_id = ? ORDER BY created_at DESC')
-    .all(uid) as Record<string, unknown>[];
-  const tags = db
-    .prepare('SELECT * FROM tags WHERE user_id = ? ORDER BY name ASC')
-    .all(uid) as Record<string, unknown>[];
-  const categories = db
-    .prepare('SELECT * FROM categories WHERE user_id = ? ORDER BY name ASC')
-    .all(uid) as Record<string, unknown>[];
+// Periods CRUD
+app.post('/api/periods', requireAuth, (req: AuthedRequest, res) => {
+  const uid = req.authUser!.uid;
+  const body = req.body || {};
+  const name = clampStr(body.name, 80);
+  const startDate =
+    typeof body.startDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.startDate)
+      ? body.startDate
+      : '';
+  const endDate =
+    typeof body.endDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.endDate)
+      ? body.endDate
+      : '';
+  if (!name || !startDate || !endDate || endDate < startDate) {
+    res.status(400).json({ error: 'Indica nombre, fecha de inicio y fecha fin válidas.' });
+    return;
+  }
+  const isActive = body.isActive === false ? 0 : 1;
+  const notes = clampStr(body.notes, 300);
+  const id = makeId('per');
+  const now = new Date().toISOString();
 
-  res.json({
-    profile: serializeUserRow(userRow),
-    transactions: txs.map(serializeTxRow),
-    budgets: budgets.map(serializeBudgetRow),
-    tags: tags.map(serializeTagRow),
-    categories: categories.map(serializeCategoryRow),
-  });
+  if (isActive === 1) {
+    db.prepare('UPDATE periods SET is_active = 0, updated_at = ? WHERE user_id = ?').run(now, uid);
+  }
+
+  db.prepare(
+    `INSERT INTO periods (id, user_id, name, start_date, end_date, is_active, notes, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  ).run(id, uid, name, startDate, endDate, isActive, notes, now, now);
+
+  const row = db
+    .prepare('SELECT * FROM periods WHERE id = ? AND user_id = ?')
+    .get(id, uid) as Record<string, unknown>;
+  res.status(201).json({ period: serializePeriodRow(row) });
+});
+
+app.put('/api/periods/:id', requireAuth, (req: AuthedRequest, res) => {
+  const uid = req.authUser!.uid;
+  const id = clampStr(req.params.id, 128);
+  const body = req.body || {};
+  const name = clampStr(body.name, 80);
+  const startDate =
+    typeof body.startDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.startDate)
+      ? body.startDate
+      : '';
+  const endDate =
+    typeof body.endDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(body.endDate)
+      ? body.endDate
+      : '';
+  if (!name || !startDate || !endDate || endDate < startDate) {
+    res.status(400).json({ error: 'Indica nombre, fecha de inicio y fecha fin válidas.' });
+    return;
+  }
+  const isActive = body.isActive === false ? 0 : 1;
+  const notes = clampStr(body.notes, 300);
+  const now = new Date().toISOString();
+
+  if (isActive === 1) {
+    db.prepare('UPDATE periods SET is_active = 0, updated_at = ? WHERE user_id = ? AND id != ?').run(
+      now,
+      uid,
+      id
+    );
+  }
+
+  const result = db
+    .prepare(
+      `UPDATE periods
+       SET name = ?, start_date = ?, end_date = ?, is_active = ?, notes = ?, updated_at = ?
+       WHERE id = ? AND user_id = ?`
+    )
+    .run(name, startDate, endDate, isActive, notes, now, id, uid);
+
+  if (result.changes === 0) {
+    res.status(404).json({ error: 'Periodo no encontrado.' });
+    return;
+  }
+  const row = db
+    .prepare('SELECT * FROM periods WHERE id = ? AND user_id = ?')
+    .get(id, uid) as Record<string, unknown>;
+  res.json({ period: serializePeriodRow(row) });
+});
+
+app.patch('/api/periods/:id/activate', requireAuth, (req: AuthedRequest, res) => {
+  const uid = req.authUser!.uid;
+  const id = clampStr(req.params.id, 128);
+  const now = new Date().toISOString();
+  const existing = db
+    .prepare('SELECT id FROM periods WHERE id = ? AND user_id = ?')
+    .get(id, uid);
+  if (!existing) {
+    res.status(404).json({ error: 'Periodo no encontrado.' });
+    return;
+  }
+  db.prepare('UPDATE periods SET is_active = 0, updated_at = ? WHERE user_id = ?').run(now, uid);
+  db.prepare('UPDATE periods SET is_active = 1, updated_at = ? WHERE id = ? AND user_id = ?').run(
+    now,
+    id,
+    uid
+  );
+  res.json({ ok: true });
+});
+
+app.delete('/api/periods/:id', requireAuth, (req: AuthedRequest, res) => {
+  const uid = req.authUser!.uid;
+  const id = clampStr(req.params.id, 128);
+  db.prepare('DELETE FROM periods WHERE id = ? AND user_id = ?').run(id, uid);
+  res.json({ ok: true });
 });
 
 app.put('/api/profile', requireAuth, (req: AuthedRequest, res) => {
@@ -721,6 +866,9 @@ app.post('/api/transactions', requireAuth, (req: AuthedRequest, res) => {
     return;
   }
 
+  const periodId = clampStr(body.periodId, 64).replace(/[^a-zA-Z0-9_-]/g, '');
+  const budgetId = clampStr(body.budgetId, 64).replace(/[^a-zA-Z0-9_-]/g, '');
+  const budgetName = clampStr(body.budgetName, 64);
   const concept = clampStr(body.concept, 140) || 'Movimiento';
   const categoryId = clampStr(body.categoryId, 64).replace(/[^a-zA-Z0-9_-]/g, '_') || 'cat_otros_gastos';
   const categoryName = clampStr(body.categoryName, 64) || 'Otros';
@@ -736,11 +884,14 @@ app.post('/api/transactions', requireAuth, (req: AuthedRequest, res) => {
 
   db.prepare(
     `INSERT INTO transactions
-      (id, user_id, type, date, amount, concept, category_id, category_name, payment_method, tags_json, notes, reference_code, status, is_recurring, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      (id, user_id, period_id, budget_id, budget_name, type, date, amount, concept, category_id, category_name, payment_method, tags_json, notes, reference_code, status, is_recurring, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     id,
     uid,
+    periodId,
+    budgetId,
+    budgetName,
     type,
     date,
     Number(amount.toFixed(2)),
@@ -786,6 +937,9 @@ app.put('/api/transactions/:id', requireAuth, (req: AuthedRequest, res) => {
     return;
   }
 
+  const periodId = clampStr(body.periodId, 64).replace(/[^a-zA-Z0-9_-]/g, '');
+  const budgetId = clampStr(body.budgetId, 64).replace(/[^a-zA-Z0-9_-]/g, '');
+  const budgetName = clampStr(body.budgetName, 64);
   const concept = clampStr(body.concept, 140) || 'Movimiento';
   const categoryId = clampStr(body.categoryId, 64).replace(/[^a-zA-Z0-9_-]/g, '_') || 'cat_otros_gastos';
   const categoryName = clampStr(body.categoryName, 64) || 'Otros';
@@ -799,11 +953,14 @@ app.put('/api/transactions/:id', requireAuth, (req: AuthedRequest, res) => {
 
   db.prepare(
     `UPDATE transactions
-     SET type = ?, date = ?, amount = ?, concept = ?, category_id = ?, category_name = ?,
+     SET period_id = ?, budget_id = ?, budget_name = ?, type = ?, date = ?, amount = ?, concept = ?, category_id = ?, category_name = ?,
          payment_method = ?, tags_json = ?, notes = ?, reference_code = ?, status = ?,
          is_recurring = ?, updated_at = ?
      WHERE id = ? AND user_id = ?`
   ).run(
+    periodId,
+    budgetId,
+    budgetName,
     type,
     date,
     Number(amount.toFixed(2)),
@@ -860,29 +1017,33 @@ app.post('/api/budgets', requireAuth, (req: AuthedRequest, res) => {
     res.status(400).json({ error: 'Límite de presupuesto inválido.' });
     return;
   }
+  const periodId = clampStr(body.periodId, 64).replace(/[^a-zA-Z0-9_-]/g, '_') || 'all';
   const categoryId = clampStr(body.categoryId, 64).replace(/[^a-zA-Z0-9_-]/g, '_') || 'global';
-  const categoryName = clampStr(body.categoryName, 64) || 'Presupuesto Global Mensual';
+  const categoryName = clampStr(body.categoryName, 64) || 'Presupuesto General';
   const month =
     body.month === 'monthly' || (typeof body.month === 'string' && /^\d{4}-\d{2}$/.test(body.month))
       ? body.month
       : 'monthly';
   const alertThreshold = Math.max(10, Math.min(100, Math.round(Number(body.alertThreshold) || 80)));
+  const color = VALID_COLORS.has(body.color) ? body.color : 'emerald';
   const notes = clampStr(body.notes, 300);
   const id = makeId('bgt');
   const now = new Date().toISOString();
 
   db.prepare(
     `INSERT INTO budgets
-      (id, user_id, category_id, category_name, month, limit_amount, alert_threshold, notes, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      (id, user_id, period_id, category_id, category_name, month, limit_amount, alert_threshold, color, notes, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   ).run(
     id,
     uid,
+    periodId,
     categoryId,
     categoryName,
     month,
     Number(limitAmount.toFixed(2)),
     alertThreshold,
+    color,
     notes,
     now,
     now
@@ -903,28 +1064,32 @@ app.put('/api/budgets/:id', requireAuth, (req: AuthedRequest, res) => {
     res.status(400).json({ error: 'Límite de presupuesto inválido.' });
     return;
   }
+  const periodId = clampStr(body.periodId, 64).replace(/[^a-zA-Z0-9_-]/g, '_') || 'all';
   const categoryId = clampStr(body.categoryId, 64).replace(/[^a-zA-Z0-9_-]/g, '_') || 'global';
-  const categoryName = clampStr(body.categoryName, 64) || 'Presupuesto Global Mensual';
+  const categoryName = clampStr(body.categoryName, 64) || 'Presupuesto General';
   const month =
     body.month === 'monthly' || (typeof body.month === 'string' && /^\d{4}-\d{2}$/.test(body.month))
       ? body.month
       : 'monthly';
   const alertThreshold = Math.max(10, Math.min(100, Math.round(Number(body.alertThreshold) || 80)));
+  const color = VALID_COLORS.has(body.color) ? body.color : 'emerald';
   const notes = clampStr(body.notes, 300);
   const now = new Date().toISOString();
 
   const result = db
     .prepare(
       `UPDATE budgets
-       SET category_id = ?, category_name = ?, month = ?, limit_amount = ?, alert_threshold = ?, notes = ?, updated_at = ?
+       SET period_id = ?, category_id = ?, category_name = ?, month = ?, limit_amount = ?, alert_threshold = ?, color = ?, notes = ?, updated_at = ?
        WHERE id = ? AND user_id = ?`
     )
     .run(
+      periodId,
       categoryId,
       categoryName,
       month,
       Number(limitAmount.toFixed(2)),
       alertThreshold,
+      color,
       notes,
       now,
       id,
@@ -1044,12 +1209,104 @@ app.delete('/api/categories/:id', requireAuth, (req: AuthedRequest, res) => {
 app.post('/api/seed-sample', requireAuth, (req: AuthedRequest, res) => {
   const uid = req.authUser!.uid;
   const now = new Date();
-  const month = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`;
-  const makeDate = (day: number) => `${month}-${String(Math.min(day, 28)).padStart(2, '0')}`;
+  const year = now.getFullYear();
+  const monthNum = now.getMonth() + 1;
+  const month = `${year}-${String(monthNum).padStart(2, '0')}`;
+  const lastDay = new Date(year, monthNum, 0).getDate();
+  const startDate = `${month}-01`;
+  const endDate = `${month}-${String(lastDay).padStart(2, '0')}`;
+  const makeDate = (day: number) => `${month}-${String(Math.min(day, lastDay)).padStart(2, '0')}`;
   const iso = now.toISOString();
+
+  // Reuse active period if one exists, otherwise create current month period
+  let activePeriod = db
+    .prepare('SELECT * FROM periods WHERE user_id = ? AND is_active = 1 LIMIT 1')
+    .get(uid) as Record<string, unknown> | undefined;
+  let periodId = activePeriod ? String(activePeriod.id) : '';
+  if (!periodId) {
+    periodId = makeId('per');
+    const monthNames = [
+      'Enero', 'Febrero', 'Marzo', 'Abril', 'Mayo', 'Junio',
+      'Julio', 'Agosto', 'Septiembre', 'Octubre', 'Noviembre', 'Diciembre',
+    ];
+    const periodName = `${monthNames[monthNum - 1]} ${year}`;
+    db.prepare(
+      `INSERT INTO periods (id, user_id, name, start_date, end_date, is_active, notes, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, 1, ?, ?, ?)`
+    ).run(periodId, uid, periodName, startDate, endDate, 'Periodo mensual de ejemplo.', iso, iso);
+  }
+
+  const bgtViviendaId = makeId('bgt');
+  const bgtAlimId = makeId('bgt');
+  const bgtServId = makeId('bgt');
+  const bgtTransId = makeId('bgt');
+
+  const insertBudget = db.prepare(
+    `INSERT INTO budgets
+      (id, user_id, period_id, category_id, category_name, month, limit_amount, alert_threshold, color, notes, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+  );
+  insertBudget.run(
+    bgtViviendaId,
+    uid,
+    periodId,
+    'cat_vivienda',
+    'Vivienda y Alquiler',
+    month,
+    1500,
+    85,
+    'slate',
+    'Alquiler y mantenimiento del departamento.',
+    iso,
+    iso
+  );
+  insertBudget.run(
+    bgtAlimId,
+    uid,
+    periodId,
+    'cat_alimentacion',
+    'Alimentación',
+    month,
+    900,
+    80,
+    'emerald',
+    'Supermercado, mercados y almuerzos.',
+    iso,
+    iso
+  );
+  insertBudget.run(
+    bgtServId,
+    uid,
+    periodId,
+    'cat_servicios',
+    'Servicios y Hogar',
+    month,
+    350,
+    80,
+    'sky',
+    'Luz, agua, internet y telefonía.',
+    iso,
+    iso
+  );
+  insertBudget.run(
+    bgtTransId,
+    uid,
+    periodId,
+    'cat_transporte',
+    'Transporte y Otros',
+    month,
+    500,
+    75,
+    'indigo',
+    'Movilidad, combustible y gastos variables.',
+    iso,
+    iso
+  );
 
   const sampleTxs = [
     {
+      budgetId: '',
+      budgetName: '',
       type: 'income',
       date: makeDate(1),
       amount: 4800,
@@ -1064,6 +1321,8 @@ app.post('/api/seed-sample', requireAuth, (req: AuthedRequest, res) => {
       isRecurring: 1,
     },
     {
+      budgetId: bgtViviendaId,
+      budgetName: 'Vivienda y Alquiler',
       type: 'expense',
       date: makeDate(2),
       amount: 1450,
@@ -1071,13 +1330,15 @@ app.post('/api/seed-sample', requireAuth, (req: AuthedRequest, res) => {
       categoryId: 'cat_vivienda',
       categoryName: 'Vivienda y Alquiler',
       paymentMethod: 'sip',
-      tags: ['Fijo', 'Recurrente'],
+      tags: ['Vivienda y Alquiler', 'Fijo'],
       notes: 'Pago del periodo mensual. Comprobante guardado.',
       referenceCode: 'OP-884120',
       status: 'confirmed',
       isRecurring: 1,
     },
     {
+      budgetId: bgtAlimId,
+      budgetName: 'Alimentación',
       type: 'expense',
       date: makeDate(4),
       amount: 248.5,
@@ -1085,13 +1346,15 @@ app.post('/api/seed-sample', requireAuth, (req: AuthedRequest, res) => {
       categoryId: 'cat_alimentacion',
       categoryName: 'Alimentación',
       paymentMethod: 'tarjeta_debito',
-      tags: ['Necesario', 'Familia'],
+      tags: ['Alimentación', 'Familia'],
       notes: 'Compras de despensa semanal y frutas.',
       referenceCode: 'POS-49201',
       status: 'confirmed',
       isRecurring: 0,
     },
     {
+      budgetId: bgtServId,
+      budgetName: 'Servicios y Hogar',
       type: 'expense',
       date: makeDate(7),
       amount: 149.9,
@@ -1099,13 +1362,15 @@ app.post('/api/seed-sample', requireAuth, (req: AuthedRequest, res) => {
       categoryId: 'cat_servicios',
       categoryName: 'Servicios (Luz, Agua, Internet)',
       paymentMethod: 'yape',
-      tags: ['Fijo', 'Recurrente'],
+      tags: ['Servicios y Hogar', 'Fijo'],
       notes: 'Pago de servicio mensual sin comisión.',
       referenceCode: 'YAPE-77319',
       status: 'confirmed',
       isRecurring: 1,
     },
     {
+      budgetId: '',
+      budgetName: '',
       type: 'income',
       date: makeDate(10),
       amount: 950,
@@ -1120,6 +1385,8 @@ app.post('/api/seed-sample', requireAuth, (req: AuthedRequest, res) => {
       isRecurring: 0,
     },
     {
+      budgetId: bgtAlimId,
+      budgetName: 'Alimentación',
       type: 'expense',
       date: makeDate(12),
       amount: 86,
@@ -1127,13 +1394,15 @@ app.post('/api/seed-sample', requireAuth, (req: AuthedRequest, res) => {
       categoryId: 'cat_alimentacion',
       categoryName: 'Alimentación',
       paymentMethod: 'yape',
-      tags: ['Variable', 'Compartido'],
+      tags: ['Alimentación', 'Compartido'],
       notes: 'Gasto compartido entre 2 personas.',
       referenceCode: 'YAPE-91204',
       status: 'confirmed',
       isRecurring: 0,
     },
     {
+      budgetId: bgtTransId,
+      budgetName: 'Transporte y Otros',
       type: 'expense',
       date: makeDate(15),
       amount: 120,
@@ -1141,23 +1410,25 @@ app.post('/api/seed-sample', requireAuth, (req: AuthedRequest, res) => {
       categoryId: 'cat_transporte',
       categoryName: 'Transporte y Movilidad',
       paymentMethod: 'efectivo',
-      tags: ['Variable'],
+      tags: ['Transporte y Otros', 'Variable'],
       notes: 'Recarga y pasajes de la quincena.',
       referenceCode: '',
       status: 'confirmed',
       isRecurring: 0,
     },
     {
+      budgetId: bgtAlimId,
+      budgetName: 'Alimentación',
       type: 'expense',
       date: makeDate(19),
-      amount: 310,
-      concept: 'Curso de finanzas y libros',
-      categoryId: 'cat_educacion',
-      categoryName: 'Educación y Cursos',
-      paymentMethod: 'tarjeta_credito',
-      tags: ['Ahorro', 'Trabajo'],
-      notes: 'Cuota 1/3 sin intereses con tarjeta de crédito.',
-      referenceCode: 'TC-55102',
+      amount: 165.5,
+      concept: 'Mercado semanal y verduras',
+      categoryId: 'cat_alimentacion',
+      categoryName: 'Alimentación',
+      paymentMethod: 'plin',
+      tags: ['Alimentación', 'Familia'],
+      notes: 'Reposición de frutas, verduras y abarrotes.',
+      referenceCode: 'PLIN-55102',
       status: 'confirmed',
       isRecurring: 0,
     },
@@ -1165,13 +1436,16 @@ app.post('/api/seed-sample', requireAuth, (req: AuthedRequest, res) => {
 
   const insertTx = db.prepare(
     `INSERT INTO transactions
-      (id, user_id, type, date, amount, concept, category_id, category_name, payment_method, tags_json, notes, reference_code, status, is_recurring, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+      (id, user_id, period_id, budget_id, budget_name, type, date, amount, concept, category_id, category_name, payment_method, tags_json, notes, reference_code, status, is_recurring, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
   );
   for (const tx of sampleTxs) {
     insertTx.run(
       makeId('tx'),
       uid,
+      periodId,
+      tx.budgetId,
+      tx.budgetName,
       tx.type,
       tx.date,
       tx.amount,
@@ -1188,48 +1462,6 @@ app.post('/api/seed-sample', requireAuth, (req: AuthedRequest, res) => {
       iso
     );
   }
-
-  const insertBudget = db.prepare(
-    `INSERT INTO budgets
-      (id, user_id, category_id, category_name, month, limit_amount, alert_threshold, notes, created_at, updated_at)
-     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-  );
-  insertBudget.run(
-    makeId('bgt'),
-    uid,
-    'global',
-    'Presupuesto Global Mensual',
-    'monthly',
-    3500,
-    80,
-    'Tope general para mantener al menos 30% de ahorro mensual.',
-    iso,
-    iso
-  );
-  insertBudget.run(
-    makeId('bgt'),
-    uid,
-    'cat_alimentacion',
-    'Alimentación',
-    'monthly',
-    900,
-    80,
-    'Supermercado, mercados y restaurantes.',
-    iso,
-    iso
-  );
-  insertBudget.run(
-    makeId('bgt'),
-    uid,
-    'cat_entretenimiento',
-    'Entretenimiento y Ocio',
-    'monthly',
-    400,
-    75,
-    'Salidas, cine y suscripciones.',
-    iso,
-    iso
-  );
 
   const insertTag = db.prepare(
     `INSERT INTO tags (id, user_id, name, color, description, created_at, updated_at)

@@ -17,23 +17,26 @@ import {
   CurrencyCode,
   PAYMENT_METHODS,
   PAYMENT_METHOD_LABELS,
+  Period,
   Transaction,
+  computeBudgetBalances,
   formatDisplayDate,
   formatMoney,
+  getDaysInPeriod,
 } from '../types/finance';
 
 interface DashboardViewProps {
   transactions: Transaction[];
   allTransactionsCount: number;
   budgets: Budget[];
+  activePeriod: Period | null;
   currency: CurrencyCode;
   hideAmounts: boolean;
   periodLabel: string;
-  selectedMonth: string; // 'YYYY-MM' or 'all'
   loading: boolean;
   onAddTransaction: (type?: 'expense' | 'income') => void;
   onEditTransaction: (tx: Transaction) => void;
-  onNavigate: (tab: 'dashboard' | 'transactions' | 'budgets' | 'tags' | 'reports') => void;
+  onNavigate: (tab: 'dashboard' | 'transactions' | 'budgets' | 'balances' | 'tags' | 'reports') => void;
   onSeedSample: () => Promise<void>;
   seeding: boolean;
   onQuickExportExcel: () => void;
@@ -55,10 +58,10 @@ export function DashboardView({
   transactions,
   allTransactionsCount,
   budgets,
+  activePeriod,
   currency,
   hideAmounts,
   periodLabel,
-  selectedMonth,
   loading,
   onAddTransaction,
   onEditTransaction,
@@ -90,14 +93,16 @@ export function DashboardView({
     };
   }, [transactions]);
 
-  // Cashflow bar chart grouped by day (if single month) or month (if 'all')
+  // Cashflow bar chart grouped by day (if period <= 62 days) or month
   const cashflowSeries = useMemo(() => {
     const map = new Map<string, { label: string; ingresos: number; gastos: number }>();
-    const groupByDay = selectedMonth !== 'all';
+    const groupByDay = activePeriod
+      ? getDaysInPeriod(activePeriod.startDate, activePeriod.endDate) <= 62
+      : false;
 
     for (const tx of transactions) {
-      const key = groupByDay ? tx.date.slice(8, 10) : tx.date.slice(0, 7);
-      const label = groupByDay ? `Día ${key}` : key;
+      const key = groupByDay ? tx.date : tx.date.slice(0, 7);
+      const label = groupByDay ? formatDisplayDate(tx.date).slice(0, 6) : key;
       const entry = map.get(key) || { label, ingresos: 0, gastos: 0 };
       if (tx.type === 'income') entry.ingresos += tx.amount;
       else entry.gastos += tx.amount;
@@ -111,7 +116,7 @@ export function DashboardView({
         ingresos: Number(v.ingresos.toFixed(2)),
         gastos: Number(v.gastos.toFixed(2)),
       }));
-  }, [transactions, selectedMonth]);
+  }, [transactions, activePeriod]);
 
   // Category expense breakdown
   const categoryBreakdown = useMemo(() => {
@@ -149,28 +154,11 @@ export function DashboardView({
     }).sort((a, b) => b.expense + b.income - (a.expense + a.income));
   }, [transactions, metrics.totalExpense]);
 
-  // Active budgets for selected month
-  const activeBudgets = useMemo(() => {
-    const applicable = budgets.filter(
-      (b) => b.month === 'monthly' || selectedMonth === 'all' || b.month === selectedMonth
-    );
-    return applicable.map((b) => {
-      const spent =
-        b.categoryId === 'global'
-          ? metrics.totalExpense
-          : transactions
-              .filter((t) => t.type === 'expense' && t.categoryId === b.categoryId)
-              .reduce((s, t) => s + t.amount, 0);
-      const pct = b.limitAmount > 0 ? (spent / b.limitAmount) * 100 : 0;
-      const status =
-        pct >= 100
-          ? 'Excedido'
-          : pct >= b.alertThreshold
-          ? 'Cerca del límite'
-          : 'Dentro de límite';
-      return { ...b, spent, remaining: b.limitAmount - spent, pct, status };
-    });
-  }, [budgets, transactions, metrics.totalExpense, selectedMonth]);
+  // Active budget-tag balances for the selected period
+  const activeBudgets = useMemo(
+    () => computeBudgetBalances(budgets, transactions),
+    [budgets, transactions]
+  );
 
   if (loading) {
     return (
@@ -512,60 +500,64 @@ export function DashboardView({
           </div>
         </div>
 
-        {/* Monthly Budgets Progress */}
+        {/* Period Budget Tags Progress */}
         <div className="xl:col-span-6 bg-white border border-slate-200 rounded-xl p-6">
           <div className="flex items-center justify-between mb-4">
             <div>
               <h2 className="font-display text-base font-semibold text-slate-900">
-                Seguimiento de presupuestos
+                Saldos de etiquetas de presupuesto
               </h2>
               <p className="text-xs text-slate-500 mt-0.5">
-                Límites configurados para {periodLabel.toLowerCase()}
+                Montos iniciales y rebajas en {periodLabel}
               </p>
             </div>
             <button
               type="button"
-              onClick={() => onNavigate('budgets')}
+              onClick={() => onNavigate('balances')}
               className="text-xs font-medium text-emerald-700 hover:text-emerald-800 cursor-pointer whitespace-nowrap"
             >
-              Ver presupuestos →
+              Ver Control de Saldos →
             </button>
           </div>
 
           {activeBudgets.length === 0 ? (
             <div className="py-10 text-center">
-              <p className="text-sm text-slate-600">Aún no has definido presupuestos mensuales.</p>
+              <p className="text-sm text-slate-600">
+                Aún no has definido etiquetas de presupuesto para este período.
+              </p>
               <button
                 type="button"
                 onClick={() => onNavigate('budgets')}
                 className="mt-3 px-4 py-2 text-xs font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer"
               >
-                Configurar presupuesto
+                Crear etiqueta de presupuesto
               </button>
             </div>
           ) : (
             <div className="space-y-4">
-              {activeBudgets.slice(0, 5).map((b) => {
-                const clampedPct = Math.min(100, b.pct);
+              {activeBudgets.slice(0, 5).map((s) => {
+                const clampedPct = Math.min(100, s.percentUsed);
                 const barColor =
-                  b.pct >= 100
+                  s.percentUsed >= 100
                     ? 'bg-rose-600'
-                    : b.pct >= b.alertThreshold
+                    : s.percentUsed >= s.budget.alertThreshold
                     ? 'bg-amber-500'
                     : 'bg-emerald-600';
                 const statusColor =
-                  b.pct >= 100
+                  s.percentUsed >= 100
                     ? 'text-rose-700'
-                    : b.pct >= b.alertThreshold
+                    : s.percentUsed >= s.budget.alertThreshold
                     ? 'text-amber-700'
                     : 'text-emerald-700';
 
                 return (
-                  <div key={b.id} className="space-y-1.5">
+                  <div key={s.budget.id} className="space-y-1.5">
                     <div className="flex items-center justify-between gap-2 text-xs">
-                      <span className="font-medium text-slate-900 truncate">{b.categoryName}</span>
+                      <span className="font-medium text-slate-900 truncate">
+                        {s.budget.categoryName}
+                      </span>
                       <span className={`font-medium shrink-0 ${statusColor}`}>
-                        {b.status} · {b.pct.toFixed(0)}%
+                        {s.status} · {s.percentUsed.toFixed(0)}%
                       </span>
                     </div>
                     <div className="h-2 w-full bg-slate-100 rounded-full overflow-hidden">
@@ -575,11 +567,20 @@ export function DashboardView({
                       />
                     </div>
                     <div className="flex items-center justify-between text-[11px] text-slate-500 font-mono-num">
-                      <span>Gastado: {formatMoney(b.spent, currency, hideAmounts)}</span>
                       <span>
-                        {b.remaining >= 0
-                          ? `Disponible: ${formatMoney(b.remaining, currency, hideAmounts)}`
-                          : `Excedido: ${formatMoney(Math.abs(b.remaining), currency, hideAmounts)}`}
+                        Rebajado: {formatMoney(s.totalSpent, currency, hideAmounts)} de{' '}
+                        {formatMoney(s.initialAmount, currency, hideAmounts)}
+                      </span>
+                      <span
+                        className={
+                          s.remainingAmount >= 0
+                            ? 'text-emerald-700 font-medium'
+                            : 'text-rose-700 font-medium'
+                        }
+                      >
+                        {s.remainingAmount >= 0
+                          ? `Restante: ${formatMoney(s.remainingAmount, currency, hideAmounts)}`
+                          : `Excedido: ${formatMoney(Math.abs(s.remainingAmount), currency, hideAmounts)}`}
                       </span>
                     </div>
                   </div>
@@ -641,6 +642,12 @@ export function DashboardView({
                   </td>
                   <td className="py-3 px-4 text-xs text-slate-600">
                     <span>{tx.categoryName}</span>
+                    {tx.budgetName && (
+                      <span className="text-emerald-700 font-medium">
+                        {' '}
+                        · Presupuesto: {tx.budgetName}
+                      </span>
+                    )}
                     {tx.tags.length > 0 && (
                       <span className="text-slate-400">
                         {' '}

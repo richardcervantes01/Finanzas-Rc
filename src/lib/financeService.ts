@@ -4,6 +4,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocs,
   onSnapshot,
   query,
   serverTimestamp,
@@ -20,6 +21,7 @@ import {
   CurrencyCode,
   LIMITS,
   PaymentMethod,
+  Period,
   TagItem,
   Transaction,
   TransactionStatus,
@@ -27,12 +29,18 @@ import {
   UserProfile,
   generateDocId,
   getCurrentMonthISO,
+  getMonthDateRange,
   getTodayISO,
   sanitizeId,
 } from '../types/finance';
 
 function clampString(val: string, max: number): string {
   return (val || '').trim().slice(0, max);
+}
+
+function sanitizeOptionalId(raw?: string): string {
+  const cleaned = (raw || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
+  return cleaned;
 }
 
 function sanitizeTags(tags: string[]): string[] {
@@ -129,6 +137,33 @@ export function subscribeUserProfile(
   );
 }
 
+export function subscribePeriods(
+  uid: string,
+  onData: (items: Period[]) => void,
+  onError?: (err: Error) => void
+) {
+  const path = `users/${uid}/periods`;
+  const q = query(collection(db, 'users', uid, 'periods'), where('userId', '==', uid));
+  return onSnapshot(
+    q,
+    (snap) => {
+      const list: Period[] = snap.docs.map((d) => ({
+        id: d.id,
+        ...(d.data() as Omit<Period, 'id'>),
+      }));
+      list.sort((a, b) => b.startDate.localeCompare(a.startDate));
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (e) {
+        if (onError && e instanceof Error) onError(e);
+      }
+    }
+  );
+}
+
 export function subscribeTransactions(
   uid: string,
   onData: (items: Transaction[]) => void,
@@ -139,10 +174,30 @@ export function subscribeTransactions(
   return onSnapshot(
     q,
     (snap) => {
-      const list: Transaction[] = snap.docs.map((d) => ({
-        id: d.id,
-        ...(d.data() as Omit<Transaction, 'id'>),
-      }));
+      const list: Transaction[] = snap.docs.map((d) => {
+        const raw = d.data() as Partial<Omit<Transaction, 'id'>>;
+        return {
+          id: d.id,
+          userId: raw.userId || uid,
+          periodId: raw.periodId || '',
+          budgetId: raw.budgetId || '',
+          budgetName: raw.budgetName || '',
+          type: raw.type || 'expense',
+          date: raw.date || getTodayISO(),
+          amount: Number(raw.amount) || 0,
+          concept: raw.concept || 'Movimiento',
+          categoryId: raw.categoryId || 'cat_otros_gastos',
+          categoryName: raw.categoryName || 'Otros',
+          paymentMethod: raw.paymentMethod || 'yape',
+          tags: Array.isArray(raw.tags) ? raw.tags : [],
+          notes: raw.notes || '',
+          referenceCode: raw.referenceCode || '',
+          status: raw.status || 'confirmed',
+          isRecurring: Boolean(raw.isRecurring),
+          createdAt: raw.createdAt,
+          updatedAt: raw.updatedAt,
+        };
+      });
       list.sort((a, b) => {
         const dateCmp = b.date.localeCompare(a.date);
         if (dateCmp !== 0) return dateCmp;
@@ -172,10 +227,23 @@ export function subscribeBudgets(
   return onSnapshot(
     q,
     (snap) => {
-      const list: Budget[] = snap.docs.map((d) => ({
-        id: d.id,
-        ...(d.data() as Omit<Budget, 'id'>),
-      }));
+      const list: Budget[] = snap.docs.map((d) => {
+        const raw = d.data() as Partial<Omit<Budget, 'id'>>;
+        return {
+          id: d.id,
+          userId: raw.userId || uid,
+          periodId: raw.periodId || 'all',
+          categoryId: raw.categoryId || 'global',
+          categoryName: raw.categoryName || 'Presupuesto',
+          month: raw.month || 'monthly',
+          limitAmount: Number(raw.limitAmount) || 0,
+          alertThreshold: Number(raw.alertThreshold) || 80,
+          color: (raw.color as AccentColor) || 'emerald',
+          notes: raw.notes || '',
+          createdAt: raw.createdAt,
+          updatedAt: raw.updatedAt,
+        };
+      });
       onData(list);
     },
     (error) => {
@@ -242,7 +310,119 @@ export function subscribeCategories(
   );
 }
 
+export interface PeriodInput {
+  name: string;
+  startDate: string;
+  endDate: string;
+  isActive: boolean;
+  notes: string;
+}
+
+export async function createPeriod(uid: string, input: PeriodInput): Promise<string> {
+  const periodId = generateDocId('per');
+  const path = `users/${uid}/periods/${periodId}`;
+  const safeName = clampString(input.name, LIMITS.PERIOD_NAME_MAX) || 'Periodo financiero';
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.startDate) || !/^\d{4}-\d{2}-\d{2}$/.test(input.endDate)) {
+    throw new Error('Selecciona fechas válidas de inicio y fin.');
+  }
+  if (input.endDate < input.startDate) {
+    throw new Error('La fecha de fin debe ser igual o posterior a la fecha de inicio.');
+  }
+
+  try {
+    const batch = writeBatch(db);
+    if (input.isActive) {
+      const existingSnap = await getDocs(
+        query(collection(db, 'users', uid, 'periods'), where('userId', '==', uid))
+      );
+      existingSnap.docs.forEach((d) => {
+        if (d.data().isActive) {
+          batch.update(d.ref, { isActive: false, updatedAt: serverTimestamp() });
+        }
+      });
+    }
+    batch.set(doc(db, 'users', uid, 'periods', periodId), {
+      userId: uid,
+      name: safeName,
+      startDate: input.startDate,
+      endDate: input.endDate,
+      isActive: Boolean(input.isActive),
+      notes: clampString(input.notes, LIMITS.BUDGET_NOTES_MAX),
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+    return periodId;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function updatePeriod(
+  uid: string,
+  periodId: string,
+  input: PeriodInput
+): Promise<void> {
+  const path = `users/${uid}/periods/${periodId}`;
+  const safeName = clampString(input.name, LIMITS.PERIOD_NAME_MAX) || 'Periodo financiero';
+  if (input.endDate < input.startDate) {
+    throw new Error('La fecha de fin debe ser igual o posterior a la fecha de inicio.');
+  }
+  try {
+    const batch = writeBatch(db);
+    if (input.isActive) {
+      const existingSnap = await getDocs(
+        query(collection(db, 'users', uid, 'periods'), where('userId', '==', uid))
+      );
+      existingSnap.docs.forEach((d) => {
+        if (d.id !== periodId && d.data().isActive) {
+          batch.update(d.ref, { isActive: false, updatedAt: serverTimestamp() });
+        }
+      });
+    }
+    batch.update(doc(db, 'users', uid, 'periods', periodId), {
+      name: safeName,
+      startDate: input.startDate,
+      endDate: input.endDate,
+      isActive: Boolean(input.isActive),
+      notes: clampString(input.notes, LIMITS.BUDGET_NOTES_MAX),
+      updatedAt: serverTimestamp(),
+    });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function setActivePeriod(uid: string, periodId: string): Promise<void> {
+  const path = `users/${uid}/periods/${periodId}`;
+  try {
+    const existingSnap = await getDocs(
+      query(collection(db, 'users', uid, 'periods'), where('userId', '==', uid))
+    );
+    const batch = writeBatch(db);
+    existingSnap.docs.forEach((d) => {
+      batch.update(d.ref, { isActive: d.id === periodId, updatedAt: serverTimestamp() });
+    });
+    await batch.commit();
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deletePeriod(uid: string, periodId: string): Promise<void> {
+  const path = `users/${uid}/periods/${periodId}`;
+  try {
+    await deleteDoc(doc(db, 'users', uid, 'periods', periodId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
 export interface TransactionInput {
+  periodId: string;
+  budgetId: string;
+  budgetName: string;
   type: TransactionType;
   date: string;
   amount: number;
@@ -266,6 +446,9 @@ export async function createTransaction(uid: string, input: TransactionInput): P
   try {
     await setDoc(doc(db, 'users', uid, 'transactions', txId), {
       userId: uid,
+      periodId: sanitizeOptionalId(input.periodId),
+      budgetId: sanitizeOptionalId(input.budgetId),
+      budgetName: clampString(input.budgetName, LIMITS.CATEGORY_NAME_MAX),
       type: input.type,
       date: safeDate,
       amount: Number(safeAmount.toFixed(2)),
@@ -298,6 +481,9 @@ export async function updateTransaction(
 
   try {
     await updateDoc(doc(db, 'users', uid, 'transactions', txId), {
+      periodId: sanitizeOptionalId(input.periodId),
+      budgetId: sanitizeOptionalId(input.budgetId),
+      budgetName: clampString(input.budgetName, LIMITS.CATEGORY_NAME_MAX),
       type: input.type,
       date: safeDate,
       amount: Number(safeAmount.toFixed(2)),
@@ -343,11 +529,13 @@ export async function deleteTransaction(uid: string, txId: string): Promise<void
 }
 
 export interface BudgetInput {
+  periodId: string;
   categoryId: string;
   categoryName: string;
   month: string;
   limitAmount: number;
   alertThreshold: number;
+  color: AccentColor;
   notes: string;
 }
 
@@ -364,11 +552,13 @@ export async function createBudget(uid: string, input: BudgetInput): Promise<str
   try {
     await setDoc(doc(db, 'users', uid, 'budgets', budgetId), {
       userId: uid,
+      periodId: sanitizeId(input.periodId || 'all'),
       categoryId: sanitizeId(input.categoryId),
-      categoryName: clampString(input.categoryName, LIMITS.CATEGORY_NAME_MAX) || 'General',
+      categoryName: clampString(input.categoryName, LIMITS.CATEGORY_NAME_MAX) || 'Presupuesto',
       month: safeMonth,
       limitAmount: Number(safeLimit.toFixed(2)),
       alertThreshold: safeThreshold,
+      color: input.color || 'emerald',
       notes: clampString(input.notes, LIMITS.BUDGET_NOTES_MAX),
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
@@ -394,11 +584,13 @@ export async function updateBudget(
 
   try {
     await updateDoc(doc(db, 'users', uid, 'budgets', budgetId), {
+      periodId: sanitizeId(input.periodId || 'all'),
       categoryId: sanitizeId(input.categoryId),
-      categoryName: clampString(input.categoryName, LIMITS.CATEGORY_NAME_MAX) || 'General',
+      categoryName: clampString(input.categoryName, LIMITS.CATEGORY_NAME_MAX) || 'Presupuesto',
       month: safeMonth,
       limitAmount: Number(safeLimit.toFixed(2)),
       alertThreshold: safeThreshold,
+      color: input.color || 'emerald',
       notes: clampString(input.notes, LIMITS.BUDGET_NOTES_MAX),
       updatedAt: serverTimestamp(),
     });
@@ -507,16 +699,103 @@ export async function deleteCategory(uid: string, categoryId: string): Promise<v
   }
 }
 
-export async function seedSampleData(uid: string): Promise<void> {
+export async function seedSampleData(uid: string, existingPeriodId?: string): Promise<void> {
   const path = `users/${uid}/transactions`;
   const month = getCurrentMonthISO();
+  const range = getMonthDateRange(month);
   const makeDate = (day: number) => `${month}-${String(Math.min(day, 28)).padStart(2, '0')}`;
 
   try {
     const batch = writeBatch(db);
+    let periodId = existingPeriodId || '';
+    if (!periodId) {
+      periodId = generateDocId('per');
+      batch.set(doc(db, 'users', uid, 'periods', periodId), {
+        userId: uid,
+        name: range.label,
+        startDate: range.startDate,
+        endDate: range.endDate,
+        isActive: true,
+        notes: 'Periodo mensual de ejemplo.',
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
+
+    const bgtViviendaId = generateDocId('bgt');
+    const bgtAlimId = generateDocId('bgt');
+    const bgtServId = generateDocId('bgt');
+    const bgtTransId = generateDocId('bgt');
+
+    const sampleBudgets: { id: string; data: BudgetInput }[] = [
+      {
+        id: bgtViviendaId,
+        data: {
+          periodId,
+          categoryId: 'cat_vivienda',
+          categoryName: 'Vivienda y Alquiler',
+          month,
+          limitAmount: 1500,
+          alertThreshold: 85,
+          color: 'slate',
+          notes: 'Alquiler y mantenimiento del departamento.',
+        },
+      },
+      {
+        id: bgtAlimId,
+        data: {
+          periodId,
+          categoryId: 'cat_alimentacion',
+          categoryName: 'Alimentación',
+          month,
+          limitAmount: 900,
+          alertThreshold: 80,
+          color: 'emerald',
+          notes: 'Supermercado, mercados y almuerzos.',
+        },
+      },
+      {
+        id: bgtServId,
+        data: {
+          periodId,
+          categoryId: 'cat_servicios',
+          categoryName: 'Servicios y Hogar',
+          month,
+          limitAmount: 350,
+          alertThreshold: 80,
+          color: 'sky',
+          notes: 'Luz, agua, internet y telefonía.',
+        },
+      },
+      {
+        id: bgtTransId,
+        data: {
+          periodId,
+          categoryId: 'cat_transporte',
+          categoryName: 'Transporte y Otros',
+          month,
+          limitAmount: 500,
+          alertThreshold: 75,
+          color: 'indigo',
+          notes: 'Movilidad, combustible y gastos variables.',
+        },
+      },
+    ];
+
+    for (const b of sampleBudgets) {
+      batch.set(doc(db, 'users', uid, 'budgets', b.id), {
+        userId: uid,
+        ...b.data,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      });
+    }
 
     const sampleTxs: TransactionInput[] = [
       {
+        periodId,
+        budgetId: '',
+        budgetName: '',
         type: 'income',
         date: makeDate(1),
         amount: 4800,
@@ -531,6 +810,9 @@ export async function seedSampleData(uid: string): Promise<void> {
         isRecurring: true,
       },
       {
+        periodId,
+        budgetId: bgtViviendaId,
+        budgetName: 'Vivienda y Alquiler',
         type: 'expense',
         date: makeDate(2),
         amount: 1450,
@@ -538,13 +820,16 @@ export async function seedSampleData(uid: string): Promise<void> {
         categoryId: 'cat_vivienda',
         categoryName: 'Vivienda y Alquiler',
         paymentMethod: 'sip',
-        tags: ['Fijo', 'Recurrente'],
+        tags: ['Vivienda y Alquiler', 'Fijo'],
         notes: 'Pago del periodo mensual. Comprobante guardado.',
         referenceCode: 'OP-884120',
         status: 'confirmed',
         isRecurring: true,
       },
       {
+        periodId,
+        budgetId: bgtAlimId,
+        budgetName: 'Alimentación',
         type: 'expense',
         date: makeDate(4),
         amount: 248.5,
@@ -552,13 +837,16 @@ export async function seedSampleData(uid: string): Promise<void> {
         categoryId: 'cat_alimentacion',
         categoryName: 'Alimentación',
         paymentMethod: 'tarjeta_debito',
-        tags: ['Necesario', 'Familia'],
+        tags: ['Alimentación', 'Familia'],
         notes: 'Compras de despensa semanal y frutas.',
         referenceCode: 'POS-49201',
         status: 'confirmed',
         isRecurring: false,
       },
       {
+        periodId,
+        budgetId: bgtServId,
+        budgetName: 'Servicios y Hogar',
         type: 'expense',
         date: makeDate(7),
         amount: 149.9,
@@ -566,13 +854,16 @@ export async function seedSampleData(uid: string): Promise<void> {
         categoryId: 'cat_servicios',
         categoryName: 'Servicios (Luz, Agua, Internet)',
         paymentMethod: 'yape',
-        tags: ['Fijo', 'Recurrente'],
+        tags: ['Servicios y Hogar', 'Fijo'],
         notes: 'Pago de servicio mensual sin comisión.',
         referenceCode: 'YAPE-77319',
         status: 'confirmed',
         isRecurring: true,
       },
       {
+        periodId,
+        budgetId: '',
+        budgetName: '',
         type: 'income',
         date: makeDate(10),
         amount: 950,
@@ -587,6 +878,9 @@ export async function seedSampleData(uid: string): Promise<void> {
         isRecurring: false,
       },
       {
+        periodId,
+        budgetId: bgtAlimId,
+        budgetName: 'Alimentación',
         type: 'expense',
         date: makeDate(12),
         amount: 86,
@@ -594,13 +888,16 @@ export async function seedSampleData(uid: string): Promise<void> {
         categoryId: 'cat_alimentacion',
         categoryName: 'Alimentación',
         paymentMethod: 'yape',
-        tags: ['Variable', 'Compartido'],
+        tags: ['Alimentación', 'Compartido'],
         notes: 'Gasto compartido entre 2 personas.',
         referenceCode: 'YAPE-91204',
         status: 'confirmed',
         isRecurring: false,
       },
       {
+        periodId,
+        budgetId: bgtTransId,
+        budgetName: 'Transporte y Otros',
         type: 'expense',
         date: makeDate(15),
         amount: 120,
@@ -608,23 +905,26 @@ export async function seedSampleData(uid: string): Promise<void> {
         categoryId: 'cat_transporte',
         categoryName: 'Transporte y Movilidad',
         paymentMethod: 'efectivo',
-        tags: ['Variable'],
+        tags: ['Transporte y Otros', 'Variable'],
         notes: 'Recarga y pasajes de la quincena.',
         referenceCode: '',
         status: 'confirmed',
         isRecurring: false,
       },
       {
+        periodId,
+        budgetId: bgtAlimId,
+        budgetName: 'Alimentación',
         type: 'expense',
         date: makeDate(19),
-        amount: 310,
-        concept: 'Curso de finanzas y libros',
-        categoryId: 'cat_educacion',
-        categoryName: 'Educación y Cursos',
-        paymentMethod: 'tarjeta_credito',
-        tags: ['Ahorro', 'Trabajo'],
-        notes: 'Cuota 1/3 sin intereses con tarjeta de crédito.',
-        referenceCode: 'TC-55102',
+        amount: 165.5,
+        concept: 'Mercado semanal y verduras',
+        categoryId: 'cat_alimentacion',
+        categoryName: 'Alimentación',
+        paymentMethod: 'plin',
+        tags: ['Alimentación', 'Familia'],
+        notes: 'Reposición de frutas, verduras y abarrotes.',
+        referenceCode: 'PLIN-55102',
         status: 'confirmed',
         isRecurring: false,
       },
@@ -635,43 +935,6 @@ export async function seedSampleData(uid: string): Promise<void> {
       batch.set(doc(db, 'users', uid, 'transactions', txId), {
         userId: uid,
         ...tx,
-        createdAt: serverTimestamp(),
-        updatedAt: serverTimestamp(),
-      });
-    }
-
-    const sampleBudgets: BudgetInput[] = [
-      {
-        categoryId: 'global',
-        categoryName: 'Presupuesto Global Mensual',
-        month: 'monthly',
-        limitAmount: 3500,
-        alertThreshold: 80,
-        notes: 'Tope general para mantener al menos 30% de ahorro mensual.',
-      },
-      {
-        categoryId: 'cat_alimentacion',
-        categoryName: 'Alimentación',
-        month: 'monthly',
-        limitAmount: 900,
-        alertThreshold: 80,
-        notes: 'Supermercado, mercados y restaurantes.',
-      },
-      {
-        categoryId: 'cat_entretenimiento',
-        categoryName: 'Entretenimiento y Ocio',
-        month: 'monthly',
-        limitAmount: 400,
-        alertThreshold: 75,
-        notes: 'Salidas, cine y suscripciones.',
-      },
-    ];
-
-    for (const b of sampleBudgets) {
-      const bId = generateDocId('bgt');
-      batch.set(doc(db, 'users', uid, 'budgets', bId), {
-        userId: uid,
-        ...b,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp(),
       });

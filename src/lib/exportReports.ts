@@ -1,20 +1,21 @@
-import * as XLSX from 'xlsx';
-import jsPDF from 'jspdf';
-import autoTable from 'jspdf-autotable';
 import {
   Budget,
   CurrencyCode,
-  PAYMENT_METHOD_LABELS,
   PAYMENT_METHODS,
+  PAYMENT_METHOD_LABELS,
+  Period,
   Transaction,
+  computeBudgetBalances,
   formatDisplayDate,
   formatMoney,
   getCurrencySymbol,
+  getDaysInPeriod,
 } from '../types/finance';
 
 export interface ReportExportOptions {
   transactions: Transaction[];
   budgets: Budget[];
+  period?: Period | null;
   periodLabel: string;
   currency: CurrencyCode;
   userName: string;
@@ -28,7 +29,7 @@ function computeSummary(transactions: Transaction[]) {
     .filter((t) => t.type === 'expense')
     .reduce((acc, t) => acc + t.amount, 0);
   const netBalance = totalIncome - totalExpense;
-  const savingsRate = totalIncome > 0 ? ((netBalance / totalIncome) * 100) : 0;
+  const savingsRate = totalIncome > 0 ? (netBalance / totalIncome) * 100 : 0;
 
   return {
     totalIncome,
@@ -38,37 +39,6 @@ function computeSummary(transactions: Transaction[]) {
     countIncome: transactions.filter((t) => t.type === 'income').length,
     countExpense: transactions.filter((t) => t.type === 'expense').length,
   };
-}
-
-function computeBudgetRows(budgets: Budget[], transactions: Transaction[]) {
-  const expenses = transactions.filter((t) => t.type === 'expense');
-  const totalExpenses = expenses.reduce((sum, t) => sum + t.amount, 0);
-
-  return budgets.map((b) => {
-    const spent =
-      b.categoryId === 'global'
-        ? totalExpenses
-        : expenses
-            .filter((t) => t.categoryId === b.categoryId)
-            .reduce((sum, t) => sum + t.amount, 0);
-    const remaining = b.limitAmount - spent;
-    const pct = b.limitAmount > 0 ? (spent / b.limitAmount) * 100 : 0;
-    const status =
-      pct >= 100
-        ? 'Excedido'
-        : pct >= b.alertThreshold
-        ? 'Cerca del límite'
-        : 'Dentro de límite';
-    return {
-      categoryName: b.categoryName,
-      period: b.month === 'monthly' ? 'Mensual recurrente' : b.month,
-      limitAmount: b.limitAmount,
-      spent,
-      remaining,
-      pct,
-      status,
-    };
-  });
 }
 
 function computePaymentBreakdown(transactions: Transaction[]) {
@@ -86,38 +56,167 @@ function computePaymentBreakdown(transactions: Transaction[]) {
   }).filter((row) => row.count > 0);
 }
 
-export function exportReportToExcel(options: ReportExportOptions): void {
-  const { transactions, budgets, periodLabel, currency, userName } = options;
+export async function exportReportToExcel(options: ReportExportOptions): Promise<void> {
+  // Dynamic import keeps initial page load fast and prevents heavy-bundle startup errors
+  const XLSX = await import('xlsx');
+
+  const { transactions, budgets, period, periodLabel, currency, userName } = options;
   const summary = computeSummary(transactions);
+  const budgetSummaries = computeBudgetBalances(budgets, transactions);
   const symbol = getCurrencySymbol(currency);
   const sorted = [...transactions].sort((a, b) => b.date.localeCompare(a.date));
 
+  const totalBudgetAssigned = budgetSummaries.reduce((s, b) => s + b.initialAmount, 0);
+  const totalBudgetDeducted = budgetSummaries.reduce((s, b) => s + b.totalSpent, 0);
+  const totalBudgetRemaining = Number((totalBudgetAssigned - totalBudgetDeducted).toFixed(2));
+
   const wb = XLSX.utils.book_new();
 
-  // Sheet 1: Resumen Financiero
-  const resumenRows = [
-    ['CAUDAL — REPORTE FINANCIERO PERSONAL'],
+  // Sheet 1: Resumen del Periodo
+  const resumenRows: (string | number)[][] = [
+    ['CAUDAL — REPORTE FINANCIERO POR PERIODO Y PRESUPUESTOS'],
     ['Titular', userName],
-    ['Periodo', periodLabel],
+    ['Periodo', period ? period.name : periodLabel],
+    ['Fecha de inicio', period ? period.startDate : 'Según filtro'],
+    ['Fecha de fin', period ? period.endDate : 'Según filtro'],
+    ['Duración', period ? `${getDaysInPeriod(period.startDate, period.endDate)} días` : '—'],
     ['Moneda', `${currency} (${symbol})`],
     ['Generado el', new Date().toLocaleString('es-PE')],
     [],
-    ['INDICADOR', 'VALOR', 'DETALLE'],
-    ['Total Ingresos', Number(summary.totalIncome.toFixed(2)), `${summary.countIncome} movimientos`],
-    ['Total Gastos', Number(summary.totalExpense.toFixed(2)), `${summary.countExpense} movimientos`],
+    ['INDICADOR', `MONTO / VALOR (${symbol})`, 'DETALLE'],
+    ['Total Ingresos', Number(summary.totalIncome.toFixed(2)), `${summary.countIncome} ingresos registrados`],
+    ['Total Gastos', Number(summary.totalExpense.toFixed(2)), `${summary.countExpense} gastos registrados`],
     ['Balance Neto', Number(summary.netBalance.toFixed(2)), summary.netBalance >= 0 ? 'Superávit' : 'Déficit'],
     ['Tasa de Ahorro (%)', Number(summary.savingsRate.toFixed(2)), 'Sobre ingresos del periodo'],
-    ['Total Movimientos', transactions.length, 'Registros incluidos en este reporte'],
+    [],
+    ['RESUMEN DE ETIQUETAS DE PRESUPUESTO', `MONTO (${symbol})`, 'DETALLE'],
+    ['Presupuesto Total Inicial', Number(totalBudgetAssigned.toFixed(2)), `${budgetSummaries.length} etiquetas de presupuesto`],
+    ['Total Descontado / Rebajado', Number(totalBudgetDeducted.toFixed(2)), 'Suma de gastos aplicados a etiquetas'],
+    ['Saldo Disponible Total', Number(totalBudgetRemaining.toFixed(2)), totalBudgetRemaining >= 0 ? 'Saldo positivo' : 'Sobregiro'],
   ];
   const wsResumen = XLSX.utils.aoa_to_sheet(resumenRows);
-  wsResumen['!cols'] = [{ wch: 24 }, { wch: 22 }, { wch: 34 }];
-  XLSX.utils.book_append_sheet(wb, wsResumen, 'Resumen');
+  wsResumen['!cols'] = [{ wch: 34 }, { wch: 24 }, { wch: 38 }];
+  XLSX.utils.book_append_sheet(wb, wsResumen, 'Resumen del Periodo');
 
-  // Sheet 2: Movimientos
+  // Sheet 2: Presupuestos y Saldos
+  const budgetHeader = [
+    'Etiqueta de Presupuesto',
+    `Monto Inicial (${symbol})`,
+    `Total Descontado (${symbol})`,
+    `Saldo Restante (${symbol})`,
+    '% Ejecutado',
+    'Estado',
+    'Gastos Aplicados',
+    'Observación',
+  ];
+  const budgetData: (string | number)[][] = budgetSummaries.map((b) => [
+    b.budget.categoryName,
+    Number(b.initialAmount.toFixed(2)),
+    Number(b.totalSpent.toFixed(2)),
+    Number(b.remainingAmount.toFixed(2)),
+    Number(b.percentUsed.toFixed(1)),
+    b.status,
+    b.entries.length,
+    b.budget.notes || '',
+  ]);
+  if (budgetSummaries.length > 0) {
+    budgetData.push([
+      'TOTAL GENERAL',
+      Number(totalBudgetAssigned.toFixed(2)),
+      Number(totalBudgetDeducted.toFixed(2)),
+      Number(totalBudgetRemaining.toFixed(2)),
+      totalBudgetAssigned > 0
+        ? Number(((totalBudgetDeducted / totalBudgetAssigned) * 100).toFixed(1))
+        : 0,
+      totalBudgetRemaining >= 0 ? 'Disponible' : 'Excedido',
+      budgetSummaries.reduce((s, b) => s + b.entries.length, 0),
+      '',
+    ]);
+  }
+  const wsBudgets = XLSX.utils.aoa_to_sheet([budgetHeader, ...budgetData]);
+  wsBudgets['!cols'] = [
+    { wch: 26 },
+    { wch: 18 },
+    { wch: 20 },
+    { wch: 18 },
+    { wch: 13 },
+    { wch: 18 },
+    { wch: 16 },
+    { wch: 32 },
+  ];
+  XLSX.utils.book_append_sheet(wb, wsBudgets, 'Presupuestos y Saldos');
+
+  // Sheet 3: Control de Rebajas (Ordered chronological running balance per budget tag)
+  const ledgerHeader = [
+    'Etiqueta de Presupuesto',
+    'Fecha',
+    'Gasto en',
+    'Categoría',
+    'Medio de Pago',
+    `Saldo Anterior (${symbol})`,
+    `Monto Descontado (${symbol})`,
+    `Saldo Restante (${symbol})`,
+    'Observaciones',
+  ];
+  const ledgerRows: (string | number)[][] = [];
+  for (const summaryItem of budgetSummaries) {
+    ledgerRows.push([
+      summaryItem.budget.categoryName,
+      period ? period.startDate : 'Inicio',
+      'SALDO INICIAL DEL PERIODO',
+      '—',
+      '—',
+      Number(summaryItem.initialAmount.toFixed(2)),
+      0,
+      Number(summaryItem.initialAmount.toFixed(2)),
+      summaryItem.budget.notes || '',
+    ]);
+    for (const entry of summaryItem.entries) {
+      ledgerRows.push([
+        summaryItem.budget.categoryName,
+        entry.transaction.date,
+        entry.transaction.concept,
+        entry.transaction.categoryName,
+        PAYMENT_METHOD_LABELS[entry.transaction.paymentMethod] || entry.transaction.paymentMethod,
+        Number(entry.balanceBefore.toFixed(2)),
+        Number((-entry.deducted).toFixed(2)),
+        Number(entry.balanceAfter.toFixed(2)),
+        entry.transaction.notes || '',
+      ]);
+    }
+    ledgerRows.push([
+      `${summaryItem.budget.categoryName} — CIERRE`,
+      period ? period.endDate : 'Cierre',
+      `${summaryItem.entries.length} descuento(s)`,
+      '—',
+      '—',
+      Number(summaryItem.initialAmount.toFixed(2)),
+      Number((-summaryItem.totalSpent).toFixed(2)),
+      Number(summaryItem.remainingAmount.toFixed(2)),
+      summaryItem.status,
+    ]);
+    ledgerRows.push([]);
+  }
+  const wsLedger = XLSX.utils.aoa_to_sheet([ledgerHeader, ...ledgerRows]);
+  wsLedger['!cols'] = [
+    { wch: 26 },
+    { wch: 12 },
+    { wch: 28 },
+    { wch: 22 },
+    { wch: 18 },
+    { wch: 18 },
+    { wch: 18 },
+    { wch: 18 },
+    { wch: 34 },
+  ];
+  XLSX.utils.book_append_sheet(wb, wsLedger, 'Control de Rebajas');
+
+  // Sheet 4: Movimientos
   const txHeader = [
     'Fecha',
     'Tipo',
     'Gasto en / Ingreso en',
+    'Etiqueta Presupuesto',
     'Categoría',
     'Medio de Pago',
     `Monto (${symbol})`,
@@ -132,6 +231,7 @@ export function exportReportToExcel(options: ReportExportOptions): void {
     t.date,
     t.type === 'income' ? 'Ingreso' : 'Gasto',
     t.concept,
+    t.budgetName || '—',
     t.categoryName,
     PAYMENT_METHOD_LABELS[t.paymentMethod] || t.paymentMethod,
     Number(t.amount.toFixed(2)),
@@ -148,6 +248,7 @@ export function exportReportToExcel(options: ReportExportOptions): void {
     { wch: 10 },
     { wch: 28 },
     { wch: 22 },
+    { wch: 22 },
     { wch: 18 },
     { wch: 14 },
     { wch: 18 },
@@ -159,7 +260,7 @@ export function exportReportToExcel(options: ReportExportOptions): void {
   ];
   XLSX.utils.book_append_sheet(wb, wsTx, 'Movimientos');
 
-  // Sheet 3: Medios de Pago
+  // Sheet 5: Medios de Pago
   const paymentRows = computePaymentBreakdown(sorted);
   const pmSheet = XLSX.utils.aoa_to_sheet([
     ['Medio de Pago', 'Movimientos', `Ingresos (${symbol})`, `Gastos (${symbol})`, `Neto (${symbol})`],
@@ -174,40 +275,31 @@ export function exportReportToExcel(options: ReportExportOptions): void {
   pmSheet['!cols'] = [{ wch: 22 }, { wch: 14 }, { wch: 16 }, { wch: 16 }, { wch: 16 }];
   XLSX.utils.book_append_sheet(wb, pmSheet, 'Medios de Pago');
 
-  // Sheet 4: Presupuestos
-  if (budgets.length > 0) {
-    const budgetRows = computeBudgetRows(budgets, sorted);
-    const wsBudget = XLSX.utils.aoa_to_sheet([
-      ['Categoría', 'Frecuencia', `Presupuesto (${symbol})`, `Gastado (${symbol})`, `Disponible (${symbol})`, '% Usado', 'Estado'],
-      ...budgetRows.map((b) => [
-        b.categoryName,
-        b.period,
-        Number(b.limitAmount.toFixed(2)),
-        Number(b.spent.toFixed(2)),
-        Number(b.remaining.toFixed(2)),
-        Number(b.pct.toFixed(1)),
-        b.status,
-      ]),
-    ]);
-    wsBudget['!cols'] = [{ wch: 24 }, { wch: 18 }, { wch: 16 }, { wch: 16 }, { wch: 16 }, { wch: 10 }, { wch: 18 }];
-    XLSX.utils.book_append_sheet(wb, wsBudget, 'Presupuestos');
-  }
-
-  const slug = periodLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  const slug = (period ? period.name : periodLabel)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
   XLSX.writeFile(wb, `caudal-reporte-${slug || 'finanzas'}.xlsx`);
 }
 
-export function exportReportToPDF(options: ReportExportOptions): void {
-  const { transactions, budgets, periodLabel, currency, userName } = options;
+export async function exportReportToPDF(options: ReportExportOptions): Promise<void> {
+  // Dynamic import prevents jspdf/autotable from inflating the initial startup bundle
+  const [{ default: jsPDF }, { default: autoTable }] = await Promise.all([
+    import('jspdf'),
+    import('jspdf-autotable'),
+  ]);
+
+  const { transactions, budgets, period, periodLabel, currency, userName } = options;
   const summary = computeSummary(transactions);
+  const budgetSummaries = computeBudgetBalances(budgets, transactions);
   const sorted = [...transactions].sort((a, b) => b.date.localeCompare(a.date));
 
   const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' });
   const pageWidth = doc.internal.pageSize.getWidth();
 
   // Header band
-  doc.setFillColor(15, 23, 42); // Slate 900
-  doc.rect(0, 0, pageWidth, 34, 'F');
+  doc.setFillColor(15, 23, 42);
+  doc.rect(0, 0, pageWidth, 36, 'F');
 
   doc.setTextColor(255, 255, 255);
   doc.setFont('helvetica', 'bold');
@@ -217,19 +309,19 @@ export function exportReportToPDF(options: ReportExportOptions): void {
   doc.setFont('helvetica', 'normal');
   doc.setFontSize(9.5);
   doc.setTextColor(203, 213, 225);
-  doc.text('Reporte de Gastos, Ingresos y Presupuesto', 14, 22);
-  doc.text(`Titular: ${userName}   ·   Periodo: ${periodLabel}`, 14, 28);
+  doc.text('Reporte de Periodo, Presupuestos y Saldos', 14, 22);
+  const periodMeta = period
+    ? `${period.name} (${formatDisplayDate(period.startDate)} al ${formatDisplayDate(period.endDate)})`
+    : periodLabel;
+  doc.text(`Titular: ${userName}   ·   Periodo: ${periodMeta}`, 14, 29);
 
   doc.setFontSize(8.5);
-  doc.text(
-    `Emitido: ${new Date().toLocaleDateString('es-PE')}`,
-    pageWidth - 14,
-    28,
-    { align: 'right' }
-  );
+  doc.text(`Emitido: ${new Date().toLocaleDateString('es-PE')}`, pageWidth - 14, 29, {
+    align: 'right',
+  });
 
   // Summary KPIs
-  let cursorY = 44;
+  const cursorY = 46;
   doc.setTextColor(15, 23, 42);
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
@@ -238,13 +330,15 @@ export function exportReportToPDF(options: ReportExportOptions): void {
   autoTable(doc, {
     startY: cursorY + 4,
     head: [['Ingresos Totales', 'Gastos Totales', 'Balance Neto', 'Tasa de Ahorro', 'Movimientos']],
-    body: [[
-      formatMoney(summary.totalIncome, currency),
-      formatMoney(summary.totalExpense, currency),
-      formatMoney(summary.netBalance, currency),
-      `${summary.savingsRate.toFixed(1)}%`,
-      String(transactions.length),
-    ]],
+    body: [
+      [
+        formatMoney(summary.totalIncome, currency),
+        formatMoney(summary.totalExpense, currency),
+        formatMoney(summary.netBalance, currency),
+        `${summary.savingsRate.toFixed(1)}%`,
+        String(transactions.length),
+      ],
+    ],
     theme: 'grid',
     headStyles: {
       fillColor: [241, 245, 249],
@@ -260,17 +354,51 @@ export function exportReportToPDF(options: ReportExportOptions): void {
     margin: { left: 14, right: 14 },
   });
 
-  // Payment Methods Breakdown
-  const paymentRows = computePaymentBreakdown(sorted);
-  if (paymentRows.length > 0) {
-    const afterSummaryY = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 9;
+  // Budget Tags Balances Section
+  if (budgetSummaries.length > 0) {
+    const afterSummaryY =
+      (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 9;
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(11);
     doc.setTextColor(15, 23, 42);
-    doc.text('Desglose por Medio de Pago', 14, afterSummaryY);
+    doc.text('Saldos por Etiqueta de Presupuesto', 14, afterSummaryY);
 
     autoTable(doc, {
       startY: afterSummaryY + 4,
+      head: [['Etiqueta', 'Monto Inicial', 'Descontado', 'Saldo Restante', '% Usado', 'Estado']],
+      body: budgetSummaries.map((b) => [
+        b.budget.categoryName,
+        formatMoney(b.initialAmount, currency),
+        formatMoney(b.totalSpent, currency),
+        formatMoney(b.remainingAmount, currency),
+        `${b.percentUsed.toFixed(0)}%`,
+        b.status,
+      ]),
+      theme: 'striped',
+      headStyles: { fillColor: [30, 41, 59], textColor: [255, 255, 255], fontSize: 8.5 },
+      bodyStyles: { fontSize: 8.5, textColor: [30, 41, 59] },
+      columnStyles: {
+        1: { halign: 'right' },
+        2: { halign: 'right' },
+        3: { halign: 'right' },
+        4: { halign: 'right' },
+      },
+      margin: { left: 14, right: 14 },
+    });
+  }
+
+  // Payment Methods Breakdown
+  const paymentRows = computePaymentBreakdown(sorted);
+  if (paymentRows.length > 0) {
+    const afterPrevY =
+      (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 9;
+    doc.setFont('helvetica', 'bold');
+    doc.setFontSize(11);
+    doc.setTextColor(15, 23, 42);
+    doc.text('Desglose por Medio de Pago', 14, afterPrevY);
+
+    autoTable(doc, {
+      startY: afterPrevY + 4,
       head: [['Medio de Pago', 'Movimientos', 'Ingresos', 'Gastos', 'Neto']],
       body: paymentRows.map((r) => [
         r.method,
@@ -292,76 +420,47 @@ export function exportReportToPDF(options: ReportExportOptions): void {
     });
   }
 
-  // Budgets Section
-  if (budgets.length > 0) {
-    const afterPayY = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 9;
-    const budgetRows = computeBudgetRows(budgets, sorted);
-    doc.setFont('helvetica', 'bold');
-    doc.setFontSize(11);
-    doc.setTextColor(15, 23, 42);
-    doc.text('Ejecución de Presupuestos', 14, afterPayY);
-
-    autoTable(doc, {
-      startY: afterPayY + 4,
-      head: [['Categoría', 'Límite', 'Gastado', 'Disponible', '% Usado', 'Estado']],
-      body: budgetRows.map((b) => [
-        b.categoryName,
-        formatMoney(b.limitAmount, currency),
-        formatMoney(b.spent, currency),
-        formatMoney(b.remaining, currency),
-        `${b.pct.toFixed(0)}%`,
-        b.status,
-      ]),
-      theme: 'striped',
-      headStyles: { fillColor: [30, 41, 59], textColor: [255, 255, 255], fontSize: 8.5 },
-      bodyStyles: { fontSize: 8.5, textColor: [30, 41, 59] },
-      columnStyles: {
-        1: { halign: 'right' },
-        2: { halign: 'right' },
-        3: { halign: 'right' },
-        4: { halign: 'right' },
-      },
-      margin: { left: 14, right: 14 },
-    });
-  }
-
   // Detailed Transactions Table
-  const afterBudgetY = (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 9;
+  const afterTableY =
+    (doc as unknown as { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 9;
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11);
   doc.setTextColor(15, 23, 42);
-  doc.text(`Detalle de Movimientos (${sorted.length})`, 14, afterBudgetY);
+  doc.text(`Detalle de Movimientos (${sorted.length})`, 14, afterTableY);
 
   autoTable(doc, {
-    startY: afterBudgetY + 4,
-    head: [['Fecha', 'Tipo', 'Gasto / Ingreso en', 'Categoría', 'Medio', 'Monto', 'Etiquetas / Obs.']],
+    startY: afterTableY + 4,
+    head: [['Fecha', 'Tipo', 'Gasto / Ingreso en', 'Presupuesto / Cat.', 'Medio', 'Monto', 'Obs.']],
     body: sorted.map((t) => [
       formatDisplayDate(t.date),
       t.type === 'income' ? 'Ingreso' : 'Gasto',
       t.concept,
-      t.categoryName,
+      t.budgetName ? `${t.budgetName} · ${t.categoryName}` : t.categoryName,
       PAYMENT_METHOD_LABELS[t.paymentMethod] || t.paymentMethod,
       `${t.type === 'income' ? '+' : '-'}${formatMoney(t.amount, currency)}`,
       [t.tags.length > 0 ? t.tags.map((tag) => `#${tag}`).join(' ') : '', t.notes]
         .filter(Boolean)
         .join(' · ')
-        .slice(0, 120),
+        .slice(0, 110),
     ]),
     theme: 'striped',
     headStyles: { fillColor: [15, 23, 42], textColor: [255, 255, 255], fontSize: 8 },
-    bodyStyles: { fontSize: 7.8, textColor: [30, 41, 59], cellPadding: 2.2 },
+    bodyStyles: { fontSize: 7.6, textColor: [30, 41, 59], cellPadding: 2.2 },
     columnStyles: {
-      0: { cellWidth: 22 },
-      1: { cellWidth: 15 },
-      2: { cellWidth: 34 },
-      3: { cellWidth: 26 },
-      4: { cellWidth: 22 },
+      0: { cellWidth: 21 },
+      1: { cellWidth: 14 },
+      2: { cellWidth: 33 },
+      3: { cellWidth: 31 },
+      4: { cellWidth: 20 },
       5: { halign: 'right', cellWidth: 24, fontStyle: 'bold' },
       6: { cellWidth: 39 },
     },
     margin: { left: 14, right: 14 },
   });
 
-  const slug = periodLabel.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
+  const slug = (period ? period.name : periodLabel)
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-|-$/g, '');
   doc.save(`caudal-reporte-${slug || 'finanzas'}.pdf`);
 }

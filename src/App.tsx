@@ -2,10 +2,13 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { onAuthStateChanged, signOut, User } from 'firebase/auth';
 import {
   ArrowLeftRight,
+  Calendar,
+  Edit3,
   Eye,
   EyeOff,
   FileBarChart2,
   LayoutDashboard,
+  ListChecks,
   LogOut,
   Menu,
   PiggyBank,
@@ -17,24 +20,30 @@ import {
 import { auth } from './lib/firebase';
 import {
   BudgetInput,
+  PeriodInput,
   TransactionInput,
   createBudget,
   createCategory,
+  createPeriod,
   createTag,
   createTransaction,
   deleteBudget,
   deleteCategory,
+  deletePeriod,
   deleteTag,
   deleteTransaction,
   ensureUserProfile,
   seedSampleData,
+  setActivePeriod,
   subscribeBudgets,
   subscribeCategories,
+  subscribePeriods,
   subscribeTags,
   subscribeTransactions,
   subscribeUserProfile,
   toggleTransactionStatus,
   updateBudget,
+  updatePeriod,
   updateTag,
   updateTransaction,
   updateUserProfile,
@@ -42,10 +51,12 @@ import {
 import {
   createLocalBudget,
   createLocalCategory,
+  createLocalPeriod,
   createLocalTag,
   createLocalTransaction,
   deleteLocalBudget,
   deleteLocalCategory,
+  deleteLocalPeriod,
   deleteLocalTag,
   deleteLocalTransaction,
   fetchLocalWorkspaceData,
@@ -53,8 +64,10 @@ import {
   LocalWorkspaceData,
   logoutLocalAccount,
   seedLocalSampleData,
+  setActiveLocalPeriod,
   toggleLocalTransactionStatus,
   updateLocalBudget,
+  updateLocalPeriod,
   updateLocalProfile,
   updateLocalTag,
   updateLocalTransaction,
@@ -66,30 +79,36 @@ import {
   CategoryItem,
   CurrencyCode,
   DEFAULT_CATEGORIES,
+  Period,
   TagItem,
   Transaction,
   TransactionStatus,
   TransactionType,
   UserProfile,
-  formatMonthLabel,
-  getCurrentMonthISO,
+  formatPeriodRange,
+  getDaysInPeriod,
   getTodayISO,
+  isBudgetInPeriod,
+  isTxInPeriod,
 } from './types/finance';
 import { AuthScreen } from './components/AuthScreen';
 import { DashboardView } from './components/DashboardView';
 import { TransactionsView } from './components/TransactionsView';
 import { BudgetsView } from './components/BudgetsView';
+import { BudgetBalancesView } from './components/BudgetBalancesView';
 import { TagsAndCategoriesView } from './components/TagsAndCategoriesView';
 import { ReportsView } from './components/ReportsView';
 import { TransactionModal } from './components/TransactionModal';
 import { SettingsModal } from './components/SettingsModal';
+import { PeriodSetupModal } from './components/PeriodSetupModal';
 
-type NavTab = 'dashboard' | 'transactions' | 'budgets' | 'tags' | 'reports';
+type NavTab = 'dashboard' | 'transactions' | 'budgets' | 'balances' | 'tags' | 'reports';
 
 const NAV_ITEMS: { id: NavTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'dashboard', label: 'Resumen', icon: LayoutDashboard },
   { id: 'transactions', label: 'Movimientos', icon: ArrowLeftRight },
   { id: 'budgets', label: 'Presupuesto', icon: PiggyBank },
+  { id: 'balances', label: 'Control de Saldos', icon: ListChecks },
   { id: 'tags', label: 'Etiquetas', icon: Tags },
   { id: 'reports', label: 'Reportes', icon: FileBarChart2 },
 ];
@@ -101,22 +120,29 @@ export default function App() {
   const [emailVerifiedFlag, setEmailVerifiedFlag] = useState(false);
 
   const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [periods, setPeriods] = useState<Period[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [budgets, setBudgets] = useState<Budget[]>([]);
   const [userTags, setUserTags] = useState<TagItem[]>([]);
   const [customCategories, setCustomCategories] = useState<CategoryItem[]>([]);
   const [dataLoading, setDataLoading] = useState(true);
+  const [periodsLoaded, setPeriodsLoaded] = useState(false);
   const [fatalError, setFatalError] = useState<Error | null>(null);
 
   const [activeTab, setActiveTab] = useState<NavTab>('dashboard');
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
-  const [selectedMonth, setSelectedMonth] = useState<string>(getCurrentMonthISO());
+  const [selectedPeriodId, setSelectedPeriodId] = useState<string>('');
   const [hideAmounts, setHideAmounts] = useState(false);
   const [inspectTagFilter, setInspectTagFilter] = useState('');
 
   const [txModalOpen, setTxModalOpen] = useState(false);
   const [txModalDefaultType, setTxModalDefaultType] = useState<TransactionType>('expense');
+  const [txModalDefaultBudgetId, setTxModalDefaultBudgetId] = useState<string>('');
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
+
+  const [periodModalOpen, setPeriodModalOpen] = useState(false);
+  const [editingPeriod, setEditingPeriod] = useState<Period | null>(null);
+
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [seeding, setSeeding] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
@@ -141,22 +167,56 @@ export default function App() {
     return () => clearTimeout(t);
   }, [toast]);
 
-  // Listen to Firebase Auth state
+  // Listen to Firebase Auth state with error handler + safety timeout so UI never hangs blank
   useEffect(() => {
-    const unsub = onAuthStateChanged(auth, (nextUser) => {
-      setFirebaseUser(nextUser);
-      setEmailVerifiedFlag(Boolean(nextUser?.emailVerified));
-      setAuthReady(true);
-      if (!nextUser && !localUser) {
-        setProfile(null);
-        setTransactions([]);
-        setBudgets([]);
-        setUserTags([]);
-        setCustomCategories([]);
+    let settled = false;
+    const safetyTimer = setTimeout(() => {
+      if (!settled) {
+        settled = true;
+        setAuthReady(true);
         setDataLoading(false);
       }
-    });
-    return () => unsub();
+    }, 1500);
+
+    let unsub: (() => void) | undefined;
+    try {
+      unsub = onAuthStateChanged(
+        auth,
+        (nextUser) => {
+          settled = true;
+          clearTimeout(safetyTimer);
+          setFirebaseUser(nextUser);
+          setEmailVerifiedFlag(Boolean(nextUser?.emailVerified));
+          setAuthReady(true);
+          if (!nextUser && !localUser) {
+            setProfile(null);
+            setPeriods([]);
+            setTransactions([]);
+            setBudgets([]);
+            setUserTags([]);
+            setCustomCategories([]);
+            setPeriodsLoaded(false);
+            setDataLoading(false);
+          }
+        },
+        () => {
+          settled = true;
+          clearTimeout(safetyTimer);
+          setAuthReady(true);
+          setDataLoading(false);
+        }
+      );
+    } catch {
+      settled = true;
+      clearTimeout(safetyTimer);
+      setAuthReady(true);
+      setDataLoading(false);
+    }
+
+    return () => {
+      clearTimeout(safetyTimer);
+      unsub?.();
+    };
   }, [localUser]);
 
   const handleVerifiedRefresh = useCallback(async () => {
@@ -166,39 +226,40 @@ export default function App() {
     setEmailVerifiedFlag(Boolean(auth.currentUser.emailVerified));
   }, []);
 
-  const refreshLocalWorkspace = useCallback(async () => {
-    const data = await fetchLocalWorkspaceData();
+  const applyWorkspaceSnapshot = useCallback((data: LocalWorkspaceData) => {
     setProfile(data.profile);
     setLocalUser(data.profile);
-    setTransactions(data.transactions);
-    setBudgets(data.budgets);
-    setUserTags(data.tags);
-    setCustomCategories(data.categories);
+    setPeriods(data.periods || []);
+    setTransactions(data.transactions || []);
+    setBudgets(data.budgets || []);
+    setUserTags(data.tags || []);
+    setCustomCategories(data.categories || []);
+    setPeriodsLoaded(true);
     setDataLoading(false);
   }, []);
+
+  const refreshLocalWorkspace = useCallback(async () => {
+    const data = await fetchLocalWorkspaceData();
+    applyWorkspaceSnapshot(data);
+  }, [applyWorkspaceSnapshot]);
 
   const handleLocalAuthSuccess = useCallback(
     async (user: LocalUser, initialWorkspace?: LocalWorkspaceData) => {
       setLocalUser(user);
       setProfile(user);
       if (initialWorkspace) {
-        setProfile(initialWorkspace.profile);
-        setLocalUser(initialWorkspace.profile);
-        setTransactions(initialWorkspace.transactions);
-        setBudgets(initialWorkspace.budgets);
-        setUserTags(initialWorkspace.tags);
-        setCustomCategories(initialWorkspace.categories);
-        setDataLoading(false);
+        applyWorkspaceSnapshot(initialWorkspace);
         return;
       }
       setDataLoading(true);
+      setPeriodsLoaded(false);
       try {
         await refreshLocalWorkspace();
       } catch (err) {
         setFatalError(err instanceof Error ? err : new Error(String(err)));
       }
     },
-    [refreshLocalWorkspace]
+    [applyWorkspaceSnapshot, refreshLocalWorkspace]
   );
 
   // Firebase real-time sync when signed in with Firebase
@@ -207,12 +268,14 @@ export default function App() {
 
     let cancelled = false;
     let unsubProfile: (() => void) | undefined;
+    let unsubPeriods: (() => void) | undefined;
     let unsubTx: (() => void) | undefined;
     let unsubBudgets: (() => void) | undefined;
     let unsubTags: (() => void) | undefined;
     let unsubCats: (() => void) | undefined;
 
     setDataLoading(true);
+    setPeriodsLoaded(false);
 
     (async () => {
       try {
@@ -228,6 +291,14 @@ export default function App() {
           firebaseUser.uid,
           (p) => {
             if (p) setProfile(p);
+          },
+          onErr
+        );
+        unsubPeriods = subscribePeriods(
+          firebaseUser.uid,
+          (list) => {
+            setPeriods(list);
+            setPeriodsLoaded(true);
           },
           onErr
         );
@@ -252,6 +323,7 @@ export default function App() {
     return () => {
       cancelled = true;
       unsubProfile?.();
+      unsubPeriods?.();
       unsubTx?.();
       unsubBudgets?.();
       unsubTags?.();
@@ -259,15 +331,35 @@ export default function App() {
     };
   }, [authReady, sessionMode, firebaseUser]);
 
+  // Keep selectedPeriodId synced with active period
+  useEffect(() => {
+    if (selectedPeriodId === 'all') return;
+    if (selectedPeriodId && periods.some((p) => p.id === selectedPeriodId)) return;
+    const active = periods.find((p) => p.isActive) || periods[0];
+    if (active) {
+      setSelectedPeriodId(active.id);
+    } else {
+      setSelectedPeriodId('');
+    }
+  }, [periods, selectedPeriodId]);
+
+  const activePeriod: Period | null = useMemo(() => {
+    if (selectedPeriodId === 'all') return null;
+    return periods.find((p) => p.id === selectedPeriodId) || periods.find((p) => p.isActive) || periods[0] || null;
+  }, [periods, selectedPeriodId]);
+
   const handleSignOut = async () => {
     if (sessionMode === 'local') {
       await logoutLocalAccount();
       setLocalUser(null);
       setProfile(null);
+      setPeriods([]);
       setTransactions([]);
       setBudgets([]);
       setUserTags([]);
       setCustomCategories([]);
+      setPeriodsLoaded(false);
+      setSelectedPeriodId('');
       setActiveTab('dashboard');
     } else {
       await signOut(auth);
@@ -279,30 +371,19 @@ export default function App() {
     [customCategories]
   );
 
-  const availableMonths = useMemo(() => {
-    const set = new Set<string>();
-    const current = getCurrentMonthISO();
-    set.add(current);
+  const periodTransactions = useMemo(
+    () => transactions.filter((t) => isTxInPeriod(t, activePeriod)),
+    [transactions, activePeriod]
+  );
 
-    const now = new Date();
-    const prev = new Date(now.getFullYear(), now.getMonth() - 1, 1);
-    const prevStr = `${prev.getFullYear()}-${String(prev.getMonth() + 1).padStart(2, '0')}`;
-    set.add(prevStr);
+  const periodBudgets = useMemo(
+    () => budgets.filter((b) => isBudgetInPeriod(b, activePeriod)),
+    [budgets, activePeriod]
+  );
 
-    transactions.forEach((t) => {
-      if (t.date.length >= 7) set.add(t.date.slice(0, 7));
-    });
-
-    return Array.from(set).sort((a, b) => b.localeCompare(a));
-  }, [transactions]);
-
-  const periodTransactions = useMemo(() => {
-    if (selectedMonth === 'all') return transactions;
-    return transactions.filter((t) => t.date.startsWith(selectedMonth));
-  }, [transactions, selectedMonth]);
-
-  const periodLabel =
-    selectedMonth === 'all' ? 'Todo el histórico' : formatMonthLabel(selectedMonth);
+  const periodLabel = activePeriod
+    ? `${activePeriod.name} (${formatPeriodRange(activePeriod.startDate, activePeriod.endDate)})`
+    : 'Todos los períodos';
 
   const currency: CurrencyCode = profile?.currency || 'PEN';
   const displayName =
@@ -316,18 +397,76 @@ export default function App() {
       ? `@${localUser?.username || 'usuario'}`
       : firebaseUser?.email || '';
 
-  const openNewTransaction = (type: TransactionType = 'expense') => {
+  const openNewTransaction = (type: TransactionType = 'expense', budgetId = '') => {
     setEditingTx(null);
     setTxModalDefaultType(type);
+    setTxModalDefaultBudgetId(budgetId);
     setTxModalOpen(true);
   };
 
   const openEditTransaction = (tx: Transaction) => {
     setEditingTx(tx);
     setTxModalDefaultType(tx.type);
+    setTxModalDefaultBudgetId(tx.budgetId || '');
     setTxModalOpen(true);
   };
 
+  // --- Period Handlers ---
+  const handleSavePeriod = async (input: PeriodInput, editingId?: string) => {
+    if (sessionMode === 'local') {
+      let saved: Period;
+      if (editingId) {
+        saved = await updateLocalPeriod(editingId, input);
+        showToast('Período actualizado.');
+      } else {
+        saved = await createLocalPeriod(input);
+        showToast(`Período «${saved.name}» activado.`);
+      }
+      await refreshLocalWorkspace();
+      setSelectedPeriodId(saved.id);
+      return;
+    }
+
+    if (!firebaseUser) return;
+    if (editingId) {
+      await updatePeriod(firebaseUser.uid, editingId, input);
+      setSelectedPeriodId(editingId);
+      showToast('Período actualizado.');
+    } else {
+      const newId = await createPeriod(firebaseUser.uid, input);
+      setSelectedPeriodId(newId);
+      showToast(`Período «${input.name}» activado.`);
+    }
+  };
+
+  const handleSelectPeriodDropdown = async (nextId: string) => {
+    setSelectedPeriodId(nextId);
+    if (nextId === 'all') return;
+    try {
+      if (sessionMode === 'local') {
+        await setActiveLocalPeriod(nextId);
+        await refreshLocalWorkspace();
+      } else if (firebaseUser) {
+        await setActivePeriod(firebaseUser.uid, nextId);
+      }
+    } catch {
+      // Selection still updates in UI
+    }
+  };
+
+  const handleDeletePeriod = async (periodId: string) => {
+    if (sessionMode === 'local') {
+      await deleteLocalPeriod(periodId);
+      await refreshLocalWorkspace();
+      showToast('Período eliminado.');
+      return;
+    }
+    if (!firebaseUser) return;
+    await deletePeriod(firebaseUser.uid, periodId);
+    showToast('Período eliminado.');
+  };
+
+  // --- Transaction Handlers ---
   const handleSaveTransaction = async (input: TransactionInput, editingId?: string) => {
     if (sessionMode === 'local') {
       if (editingId) {
@@ -335,7 +474,13 @@ export default function App() {
         showToast('Movimiento actualizado.');
       } else {
         await createLocalTransaction(input);
-        showToast(input.type === 'income' ? 'Ingreso registrado.' : 'Gasto registrado.');
+        showToast(
+          input.budgetName
+            ? `Gasto descontado de «${input.budgetName}».`
+            : input.type === 'income'
+            ? 'Ingreso registrado.'
+            : 'Gasto registrado.'
+        );
       }
       await refreshLocalWorkspace();
       return;
@@ -347,12 +492,21 @@ export default function App() {
       showToast('Movimiento actualizado.');
     } else {
       await createTransaction(firebaseUser.uid, input);
-      showToast(input.type === 'income' ? 'Ingreso registrado.' : 'Gasto registrado.');
+      showToast(
+        input.budgetName
+          ? `Gasto descontado de «${input.budgetName}».`
+          : input.type === 'income'
+          ? 'Ingreso registrado.'
+          : 'Gasto registrado.'
+      );
     }
   };
 
   const handleDuplicateTransaction = async (tx: Transaction) => {
     const dupInput: TransactionInput = {
+      periodId: activePeriod?.id || tx.periodId || '',
+      budgetId: tx.budgetId || '',
+      budgetName: tx.budgetName || '',
       type: tx.type,
       date: getTodayISO(),
       amount: tx.amount,
@@ -382,19 +536,21 @@ export default function App() {
     if (sessionMode === 'local') {
       await deleteLocalTransaction(txId);
       await refreshLocalWorkspace();
-      showToast('Movimiento eliminado.');
+      showToast('Movimiento eliminado y saldo recalculado.');
       return;
     }
     if (!firebaseUser) return;
     await deleteTransaction(firebaseUser.uid, txId);
-    showToast('Movimiento eliminado.');
+    showToast('Movimiento eliminado y saldo recalculado.');
   };
 
   const handleToggleStatus = async (txId: string, nextStatus: TransactionStatus) => {
     if (sessionMode === 'local') {
       await toggleLocalTransactionStatus(txId, nextStatus);
       await refreshLocalWorkspace();
-      showToast(nextStatus === 'confirmed' ? 'Marcado como confirmado.' : 'Marcado como pendiente.');
+      showToast(
+        nextStatus === 'confirmed' ? 'Marcado como confirmado.' : 'Marcado como pendiente.'
+      );
       return;
     }
     if (!firebaseUser) return;
@@ -451,36 +607,36 @@ export default function App() {
     if (sessionMode === 'local') {
       await createLocalBudget(input);
       await refreshLocalWorkspace();
-      showToast('Presupuesto creado.');
+      showToast(`Etiqueta de presupuesto «${input.categoryName}» creada.`);
       return;
     }
     if (!firebaseUser) return;
     await createBudget(firebaseUser.uid, input);
-    showToast('Presupuesto creado.');
+    showToast(`Etiqueta de presupuesto «${input.categoryName}» creada.`);
   };
 
   const handleUpdateBudget = async (id: string, input: BudgetInput) => {
     if (sessionMode === 'local') {
       await updateLocalBudget(id, input);
       await refreshLocalWorkspace();
-      showToast('Presupuesto actualizado.');
+      showToast('Etiqueta de presupuesto actualizada.');
       return;
     }
     if (!firebaseUser) return;
     await updateBudget(firebaseUser.uid, id, input);
-    showToast('Presupuesto actualizado.');
+    showToast('Etiqueta de presupuesto actualizada.');
   };
 
   const handleDeleteBudget = async (id: string) => {
     if (sessionMode === 'local') {
       await deleteLocalBudget(id);
       await refreshLocalWorkspace();
-      showToast('Presupuesto eliminado.');
+      showToast('Etiqueta de presupuesto eliminada.');
       return;
     }
     if (!firebaseUser) return;
     await deleteBudget(firebaseUser.uid, id);
-    showToast('Presupuesto eliminado.');
+    showToast('Etiqueta de presupuesto eliminada.');
   };
 
   const handleCreateTag = async (input: {
@@ -550,40 +706,48 @@ export default function App() {
         await seedLocalSampleData();
         await refreshLocalWorkspace();
       } else if (firebaseUser) {
-        await seedSampleData(firebaseUser.uid);
+        await seedSampleData(firebaseUser.uid, activePeriod?.id);
       }
-      setSelectedMonth(getCurrentMonthISO());
-      showToast('Se cargaron movimientos, presupuestos y etiquetas de ejemplo.');
+      showToast('Se cargaron presupuestos como etiquetas y movimientos de ejemplo.');
     } finally {
       setSeeding(false);
     }
   };
 
-  const handleQuickExportExcel = (customList?: Transaction[]) => {
-    exportReportToExcel({
-      transactions: customList ?? periodTransactions,
-      budgets,
-      periodLabel,
-      currency,
-      userName: displayName,
-    });
-    showToast('Reporte Excel (.xlsx) descargado.');
+  const handleQuickExportExcel = async (customList?: Transaction[]) => {
+    try {
+      await exportReportToExcel({
+        transactions: customList ?? periodTransactions,
+        budgets: periodBudgets,
+        period: activePeriod,
+        periodLabel,
+        currency,
+        userName: displayName,
+      });
+      showToast('Reporte Excel (.xlsx) descargado con montos y control de rebajas.');
+    } catch {
+      showToast('Error al generar el reporte Excel.');
+    }
   };
 
-  const handleQuickExportPDF = (customList?: Transaction[]) => {
-    exportReportToPDF({
-      transactions: customList ?? periodTransactions,
-      budgets,
-      periodLabel,
-      currency,
-      userName: displayName,
-    });
-    showToast('Reporte PDF (.pdf) descargado.');
+  const handleQuickExportPDF = async (customList?: Transaction[]) => {
+    try {
+      await exportReportToPDF({
+        transactions: customList ?? periodTransactions,
+        budgets: periodBudgets,
+        period: activePeriod,
+        periodLabel,
+        currency,
+        userName: displayName,
+      });
+      showToast('Reporte PDF (.pdf) descargado.');
+    } catch {
+      showToast('Error al generar el reporte PDF.');
+    }
   };
 
   const handleInspectTag = (tagName: string) => {
     setInspectTagFilter(tagName);
-    setSelectedMonth('all');
     setActiveTab('transactions');
   };
 
@@ -606,6 +770,18 @@ export default function App() {
       );
     }
     return <AuthScreen onLocalAuthSuccess={handleLocalAuthSuccess} />;
+  }
+
+  // Mandatory Period Setup before starting when user has 0 periods configured
+  if (periodsLoaded && periods.length === 0) {
+    return (
+      <PeriodSetupModal
+        open
+        mode="onboarding"
+        onSave={handleSavePeriod}
+        onSignOut={handleSignOut}
+      />
+    );
   }
 
   const currentNavLabel = NAV_ITEMS.find((i) => i.id === activeTab)?.label || 'Resumen';
@@ -781,50 +957,82 @@ export default function App() {
 
         {/* Main Viewport */}
         <main className="flex-1 w-full max-w-[1360px] mx-auto px-4 sm:px-6 lg:px-8 py-6 space-y-6">
-          {/* Workspace Toolbar (Period & Privacy Toggle) */}
-          {activeTab !== 'reports' && (
-            <div className="flex flex-wrap items-center justify-between gap-3">
-              <div className="flex items-center gap-2.5">
-                <label htmlFor="period-select" className="text-xs font-medium text-slate-500">
-                  Periodo:
-                </label>
-                <select
-                  id="period-select"
-                  value={selectedMonth}
-                  onChange={(e) => setSelectedMonth(e.target.value)}
-                  className="px-3 py-1.5 text-xs font-medium text-slate-900 bg-white border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600"
-                >
-                  {availableMonths.map((m) => (
-                    <option key={m} value={m}>
-                      {formatMonthLabel(m)}
-                    </option>
-                  ))}
-                  <option value="all">Todo el histórico</option>
-                </select>
-              </div>
+          {/* Persistent Period Bar across the entire project */}
+          <div className="bg-white border border-slate-200 rounded-xl px-4 py-3 flex flex-wrap items-center justify-between gap-3">
+            <div className="flex flex-wrap items-center gap-2.5 min-w-0">
+              <Calendar className="w-4 h-4 text-emerald-700 shrink-0" />
+              <label htmlFor="period-select" className="text-xs font-medium text-slate-500">
+                Período activo:
+              </label>
+              <select
+                id="period-select"
+                value={selectedPeriodId || 'all'}
+                onChange={(e) => handleSelectPeriodDropdown(e.target.value)}
+                className="px-3 py-1.5 text-xs font-semibold text-slate-900 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600"
+              >
+                {periods.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+                <option value="all">Todos los períodos (histórico)</option>
+              </select>
 
+              {activePeriod && (
+                <span className="text-xs font-mono-num text-slate-500">
+                  {formatPeriodRange(activePeriod.startDate, activePeriod.endDate)} ·{' '}
+                  {getDaysInPeriod(activePeriod.startDate, activePeriod.endDate)} días
+                </span>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              {activePeriod && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingPeriod(activePeriod);
+                    setPeriodModalOpen(true);
+                  }}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-600 border border-slate-200 rounded-lg hover:text-slate-900 hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                  Editar período
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  setEditingPeriod(null);
+                  setPeriodModalOpen(true);
+                }}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-medium text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer whitespace-nowrap"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                Nuevo período
+              </button>
               <button
                 type="button"
                 onClick={() => setHideAmounts((v) => !v)}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-medium text-slate-600 bg-white border border-slate-200 rounded-lg hover:text-slate-900 hover:bg-slate-50 transition-colors cursor-pointer whitespace-nowrap"
+                className="inline-flex items-center gap-1.5 px-2.5 py-1.5 text-xs font-medium text-slate-600 border border-slate-200 rounded-lg hover:text-slate-900 hover:bg-slate-50 cursor-pointer whitespace-nowrap"
               >
                 {hideAmounts ? <Eye className="w-3.5 h-3.5" /> : <EyeOff className="w-3.5 h-3.5" />}
-                {hideAmounts ? 'Mostrar montos' : 'Ocultar montos'}
+                {hideAmounts ? 'Mostrar' : 'Ocultar'}
               </button>
             </div>
-          )}
+          </div>
 
           {activeTab === 'dashboard' && (
             <DashboardView
               transactions={periodTransactions}
               allTransactionsCount={transactions.length}
-              budgets={budgets}
+              budgets={periodBudgets}
+              activePeriod={activePeriod}
               currency={currency}
               hideAmounts={hideAmounts}
               periodLabel={periodLabel}
-              selectedMonth={selectedMonth}
               loading={dataLoading}
-              onAddTransaction={openNewTransaction}
+              onAddTransaction={(t) => openNewTransaction(t)}
               onEditTransaction={openEditTransaction}
               onNavigate={setActiveTab}
               onSeedSample={handleSeedSample}
@@ -842,7 +1050,7 @@ export default function App() {
               hideAmounts={hideAmounts}
               initialTagFilter={inspectTagFilter}
               onClearInitialTag={() => setInspectTagFilter('')}
-              onAddTransaction={openNewTransaction}
+              onAddTransaction={(t) => openNewTransaction(t)}
               onEditTransaction={openEditTransaction}
               onDuplicateTransaction={handleDuplicateTransaction}
               onDeleteTransaction={handleDeleteTransaction}
@@ -854,15 +1062,31 @@ export default function App() {
 
           {activeTab === 'budgets' && (
             <BudgetsView
-              budgets={budgets}
-              transactions={transactions}
+              activePeriod={activePeriod}
+              budgets={periodBudgets}
+              transactions={periodTransactions}
               categories={allCategories}
               currency={currency}
               hideAmounts={hideAmounts}
-              selectedMonth={selectedMonth}
               onCreateBudget={handleCreateBudget}
               onUpdateBudget={handleUpdateBudget}
               onDeleteBudget={handleDeleteBudget}
+              onAddExpenseForBudget={(bId) => openNewTransaction('expense', bId)}
+              onOpenBalancesTab={() => setActiveTab('balances')}
+            />
+          )}
+
+          {activeTab === 'balances' && (
+            <BudgetBalancesView
+              activePeriod={activePeriod}
+              budgets={periodBudgets}
+              transactions={periodTransactions}
+              currency={currency}
+              hideAmounts={hideAmounts}
+              onAddExpenseForBudget={(bId) => openNewTransaction('expense', bId || '')}
+              onEditTransaction={openEditTransaction}
+              onNavigateBudgets={() => setActiveTab('budgets')}
+              onExportExcel={() => handleQuickExportExcel()}
             />
           )}
 
@@ -886,6 +1110,8 @@ export default function App() {
             <ReportsView
               transactions={transactions}
               budgets={budgets}
+              periods={periods}
+              activePeriod={activePeriod}
               categories={allCategories}
               currency={currency}
               hideAmounts={hideAmounts}
@@ -901,14 +1127,33 @@ export default function App() {
         onClose={() => {
           setTxModalOpen(false);
           setEditingTx(null);
+          setTxModalDefaultBudgetId('');
         }}
         onSave={handleSaveTransaction}
         onQuickCreateCategory={handleQuickCreateCategory}
         categories={allCategories}
         userTags={userTags}
+        activePeriod={activePeriod}
+        periodBudgets={periodBudgets}
+        periodTransactions={periodTransactions}
         currency={currency}
         editingTransaction={editingTx}
         defaultType={txModalDefaultType}
+        defaultBudgetId={txModalDefaultBudgetId}
+      />
+
+      {/* Period Create / Edit Modal */}
+      <PeriodSetupModal
+        open={periodModalOpen}
+        mode="modal"
+        editingPeriod={editingPeriod}
+        canDelete={periods.length > 1}
+        onClose={() => {
+          setPeriodModalOpen(false);
+          setEditingPeriod(null);
+        }}
+        onSave={handleSavePeriod}
+        onDelete={handleDeletePeriod}
       />
 
       {/* Settings Modal */}

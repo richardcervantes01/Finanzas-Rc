@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { CheckCircle2, FileSpreadsheet, FileText } from 'lucide-react';
 import {
   Budget,
@@ -7,17 +7,22 @@ import {
   PAYMENT_METHODS,
   PAYMENT_METHOD_LABELS,
   PaymentMethod,
+  Period,
   Transaction,
+  computeBudgetBalances,
   formatDisplayDate,
   formatMoney,
   getCurrentMonthISO,
   getTodayISO,
+  isBudgetInPeriod,
 } from '../types/finance';
 import { exportReportToExcel, exportReportToPDF } from '../lib/exportReports';
 
 interface ReportsViewProps {
   transactions: Transaction[];
   budgets: Budget[];
+  periods: Period[];
+  activePeriod: Period | null;
   categories: CategoryItem[];
   currency: CurrencyCode;
   hideAmounts: boolean;
@@ -27,19 +32,56 @@ interface ReportsViewProps {
 export function ReportsView({
   transactions,
   budgets,
+  periods,
+  activePeriod,
   categories,
   currency,
   hideAmounts,
   userName,
 }: ReportsViewProps) {
   const defaultMonth = getCurrentMonthISO();
-  const [dateFrom, setDateFrom] = useState(`${defaultMonth}-01`);
-  const [dateTo, setDateTo] = useState(getTodayISO());
+  const [selectedPeriodId, setSelectedPeriodId] = useState<string>(activePeriod?.id || 'custom');
+  const [dateFrom, setDateFrom] = useState(activePeriod?.startDate || `${defaultMonth}-01`);
+  const [dateTo, setDateTo] = useState(activePeriod?.endDate || getTodayISO());
   const [includeAllDates, setIncludeAllDates] = useState(false);
   const [typeFilter, setTypeFilter] = useState<'all' | 'expense' | 'income'>('all');
   const [paymentFilter, setPaymentFilter] = useState<'all' | PaymentMethod>('all');
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [exportFeedback, setExportFeedback] = useState<string | null>(null);
+  const [exportingType, setExportingType] = useState<'excel' | 'pdf' | null>(null);
+
+  useEffect(() => {
+    if (activePeriod) {
+      setSelectedPeriodId(activePeriod.id);
+      setDateFrom(activePeriod.startDate);
+      setDateTo(activePeriod.endDate);
+      setIncludeAllDates(false);
+    }
+  }, [activePeriod?.id, activePeriod?.startDate, activePeriod?.endDate]);
+
+  const selectedPeriod = useMemo(
+    () => periods.find((p) => p.id === selectedPeriodId) || null,
+    [periods, selectedPeriodId]
+  );
+
+  const handlePeriodSelect = (nextId: string) => {
+    setSelectedPeriodId(nextId);
+    if (nextId === 'all') {
+      setIncludeAllDates(true);
+      return;
+    }
+    setIncludeAllDates(false);
+    const p = periods.find((item) => item.id === nextId);
+    if (p) {
+      setDateFrom(p.startDate);
+      setDateTo(p.endDate);
+    }
+  };
+
+  const reportBudgets = useMemo(
+    () => budgets.filter((b) => isBudgetInPeriod(b, selectedPeriod)),
+    [budgets, selectedPeriod]
+  );
 
   const reportTransactions = useMemo(() => {
     return transactions.filter((t) => {
@@ -54,6 +96,11 @@ export function ReportsView({
     });
   }, [transactions, dateFrom, dateTo, includeAllDates, typeFilter, paymentFilter, categoryFilter]);
 
+  const budgetSummaries = useMemo(
+    () => computeBudgetBalances(reportBudgets, reportTransactions),
+    [reportBudgets, reportTransactions]
+  );
+
   const summary = useMemo(() => {
     const income = reportTransactions
       .filter((t) => t.type === 'income')
@@ -61,39 +108,66 @@ export function ReportsView({
     const expense = reportTransactions
       .filter((t) => t.type === 'expense')
       .reduce((s, t) => s + t.amount, 0);
+    const budgetInitial = budgetSummaries.reduce((s, b) => s + b.initialAmount, 0);
+    const budgetRemaining = budgetSummaries.reduce((s, b) => s + b.remainingAmount, 0);
     return {
       income,
       expense,
       net: income - expense,
-      savingsRate: income > 0 ? ((income - expense) / income) * 100 : 0,
+      budgetInitial,
+      budgetRemaining,
     };
-  }, [reportTransactions]);
+  }, [reportTransactions, budgetSummaries]);
 
   const periodLabel = includeAllDates
     ? 'Histórico completo'
+    : selectedPeriod
+    ? `${selectedPeriod.name} (${formatDisplayDate(dateFrom)} a ${formatDisplayDate(dateTo)})`
     : `${formatDisplayDate(dateFrom)} a ${formatDisplayDate(dateTo)}`;
 
-  const handleExportExcel = () => {
-    exportReportToExcel({
-      transactions: reportTransactions,
-      budgets,
-      periodLabel,
-      currency,
-      userName,
-    });
-    setExportFeedback('Reporte Excel (.xlsx) descargado con hojas de Resumen, Movimientos, Medios de Pago y Presupuestos.');
+  const handleExportExcel = async () => {
+    setExportingType('excel');
+    setExportFeedback(null);
+    try {
+      await exportReportToExcel({
+        transactions: reportTransactions,
+        budgets: reportBudgets,
+        period: selectedPeriod,
+        periodLabel,
+        currency,
+        userName,
+      });
+      setExportFeedback(
+        'Reporte Excel (.xlsx) descargado con 5 hojas: Resumen del Periodo, Presupuestos y Saldos, Control de Rebajas, Movimientos y Medios de Pago.'
+      );
+    } catch {
+      setExportFeedback('No se pudo generar el archivo Excel. Intenta nuevamente.');
+    } finally {
+      setExportingType(null);
+    }
   };
 
-  const handleExportPDF = () => {
-    exportReportToPDF({
-      transactions: reportTransactions,
-      budgets,
-      periodLabel,
-      currency,
-      userName,
-    });
-    setExportFeedback('Reporte PDF (.pdf) generado y descargado correctamente.');
+  const handleExportPDF = async () => {
+    setExportingType('pdf');
+    setExportFeedback(null);
+    try {
+      await exportReportToPDF({
+        transactions: reportTransactions,
+        budgets: reportBudgets,
+        period: selectedPeriod,
+        periodLabel,
+        currency,
+        userName,
+      });
+      setExportFeedback('Reporte PDF (.pdf) generado y descargado correctamente.');
+    } catch {
+      setExportFeedback('No se pudo generar el archivo PDF. Intenta nuevamente.');
+    } finally {
+      setExportingType(null);
+    }
   };
+
+  const canExport = reportTransactions.length > 0 || reportBudgets.length > 0;
 
   return (
     <div className="space-y-6">
@@ -102,30 +176,30 @@ export function ReportsView({
         <div className="flex flex-wrap items-start justify-between gap-4">
           <div>
             <h2 className="font-display text-lg font-semibold text-slate-900">
-              Exportar reportes financieros
+              Exportar reportes en Excel y PDF
             </h2>
             <p className="text-xs text-slate-500 mt-1">
-              Configura el rango y los filtros antes de descargar tu informe en PDF o Excel (.xlsx).
+              Incluye el período seleccionado, los montos iniciales y saldos restantes por etiqueta de presupuesto, el kardex de rebajas y todos los movimientos.
             </p>
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
             <button
               type="button"
-              disabled={reportTransactions.length === 0}
+              disabled={!canExport || exportingType !== null}
               onClick={handleExportExcel}
               className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-medium text-white bg-emerald-700 hover:bg-emerald-800 rounded-lg transition-colors disabled:opacity-40 cursor-pointer whitespace-nowrap"
             >
               <FileSpreadsheet className="w-4 h-4" />
-              Exportar a Excel (.xlsx)
+              {exportingType === 'excel' ? 'Generando Excel...' : 'Exportar a Excel (.xlsx)'}
             </button>
             <button
               type="button"
-              disabled={reportTransactions.length === 0}
+              disabled={!canExport || exportingType !== null}
               onClick={handleExportPDF}
               className="inline-flex items-center gap-2 px-4 py-2.5 text-xs font-medium text-white bg-slate-900 hover:bg-slate-800 rounded-lg transition-colors disabled:opacity-40 cursor-pointer whitespace-nowrap"
             >
               <FileText className="w-4 h-4" />
-              Exportar a PDF (.pdf)
+              {exportingType === 'pdf' ? 'Generando PDF...' : 'Exportar a PDF (.pdf)'}
             </button>
           </div>
         </div>
@@ -137,31 +211,57 @@ export function ReportsView({
           </div>
         )}
 
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4 pt-3 border-t border-slate-100">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-4 pt-3 border-t border-slate-100">
+          <div>
+            <label htmlFor="rep-period" className="block text-xs font-medium text-slate-700 mb-1.5">
+              Período base
+            </label>
+            <select
+              id="rep-period"
+              value={selectedPeriodId}
+              onChange={(e) => handlePeriodSelect(e.target.value)}
+              className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
+            >
+              {periods.map((p) => (
+                <option key={p.id} value={p.id}>
+                  {p.name}
+                </option>
+              ))}
+              <option value="custom">Rango personalizado</option>
+              <option value="all">Todo el histórico</option>
+            </select>
+          </div>
+
           <div>
             <label htmlFor="rep-from" className="block text-xs font-medium text-slate-700 mb-1.5">
-              Desde
+              Fecha inicio
             </label>
             <input
               id="rep-from"
               type="date"
               disabled={includeAllDates}
               value={dateFrom}
-              onChange={(e) => setDateFrom(e.target.value)}
+              onChange={(e) => {
+                setDateFrom(e.target.value);
+                setSelectedPeriodId('custom');
+              }}
               className="w-full px-3 py-2 text-xs font-mono-num border border-slate-200 rounded-lg disabled:bg-slate-50 disabled:text-slate-400"
             />
           </div>
 
           <div>
             <label htmlFor="rep-to" className="block text-xs font-medium text-slate-700 mb-1.5">
-              Hasta
+              Fecha fin
             </label>
             <input
               id="rep-to"
               type="date"
               disabled={includeAllDates}
               value={dateTo}
-              onChange={(e) => setDateTo(e.target.value)}
+              onChange={(e) => {
+                setDateTo(e.target.value);
+                setSelectedPeriodId('custom');
+              }}
               className="w-full px-3 py-2 text-xs font-mono-num border border-slate-200 rounded-lg disabled:bg-slate-50 disabled:text-slate-400"
             />
           </div>
@@ -220,16 +320,6 @@ export function ReportsView({
             </select>
           </div>
         </div>
-
-        <label className="inline-flex items-center gap-2 text-xs text-slate-600 cursor-pointer select-none">
-          <input
-            type="checkbox"
-            checked={includeAllDates}
-            onChange={(e) => setIncludeAllDates(e.target.checked)}
-            className="w-4 h-4 rounded border-slate-300 text-slate-900"
-          />
-          <span>Incluir todo el histórico de movimientos sin restricción de fechas</span>
-        </label>
       </div>
 
       {/* Live Preview Metrics */}
@@ -239,44 +329,53 @@ export function ReportsView({
           <p className="mt-2 text-2xl font-mono-num font-semibold text-slate-900">
             {reportTransactions.length}
           </p>
-          <p className="mt-1 text-xs text-slate-500">{periodLabel}</p>
+          <p className="mt-1 text-xs text-slate-500 truncate">{periodLabel}</p>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <p className="text-xs text-slate-500">Ingresos incluidos</p>
-          <p className="mt-2 text-2xl font-mono-num font-semibold text-emerald-700">
-            {formatMoney(summary.income, currency, hideAmounts)}
+          <p className="text-xs text-slate-500">Ingresos / Gastos</p>
+          <p className="mt-2 text-lg font-mono-num font-semibold text-emerald-700">
+            +{formatMoney(summary.income, currency, hideAmounts)}
+          </p>
+          <p className="text-sm font-mono-num font-medium text-rose-700">
+            -{formatMoney(summary.expense, currency, hideAmounts)}
           </p>
         </div>
         <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <p className="text-xs text-slate-500">Gastos incluidos</p>
-          <p className="mt-2 text-2xl font-mono-num font-semibold text-rose-700">
-            {formatMoney(summary.expense, currency, hideAmounts)}
-          </p>
-        </div>
-        <div className="bg-white border border-slate-200 rounded-xl p-5">
-          <p className="text-xs text-slate-500">Balance del reporte</p>
+          <p className="text-xs text-slate-500">Presupuesto asignado</p>
           <p className="mt-2 text-2xl font-mono-num font-semibold text-slate-900">
-            {formatMoney(summary.net, currency, hideAmounts)}
+            {formatMoney(summary.budgetInitial, currency, hideAmounts)}
           </p>
+          <p className="mt-1 text-xs text-slate-500">
+            {budgetSummaries.length} etiquetas de presupuesto
+          </p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl p-5">
+          <p className="text-xs text-slate-500">Saldo presupuestal restante</p>
+          <p
+            className={`mt-2 text-2xl font-mono-num font-semibold ${
+              summary.budgetRemaining >= 0 ? 'text-emerald-700' : 'text-rose-700'
+            }`}
+          >
+            {formatMoney(summary.budgetRemaining, currency, hideAmounts)}
+          </p>
+          <p className="mt-1 text-xs text-slate-500">Incluido en hoja «Control de Rebajas»</p>
         </div>
       </div>
 
       {/* Preview Table */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
-        <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between">
-          <div>
-            <h3 className="font-display text-sm font-semibold text-slate-900">
-              Vista previa de movimientos a exportar
-            </h3>
-            <p className="text-xs text-slate-500 mt-0.5">
-              El archivo Excel incluye además hojas separadas de Resumen, Medios de Pago y Presupuestos.
-            </p>
-          </div>
+        <div className="px-6 py-4 border-b border-slate-200">
+          <h3 className="font-display text-sm font-semibold text-slate-900">
+            Vista previa de movimientos a exportar
+          </h3>
+          <p className="text-xs text-slate-500 mt-0.5">
+            El archivo Excel genera automáticamente las hojas: Resumen del Periodo, Presupuestos y Saldos, Control de Rebajas, Movimientos y Medios de Pago.
+          </p>
         </div>
 
         {reportTransactions.length === 0 ? (
           <div className="p-10 text-center text-xs text-slate-500">
-            No hay movimientos en el rango seleccionado. Amplía las fechas o marca «Incluir todo el histórico».
+            No hay movimientos en el rango seleccionado.
           </div>
         ) : (
           <div className="overflow-x-auto">
@@ -286,7 +385,7 @@ export function ReportsView({
                   <th className="py-2.5 px-6">Fecha</th>
                   <th className="py-2.5 px-4">Tipo</th>
                   <th className="py-2.5 px-4">Gasto / Ingreso en</th>
-                  <th className="py-2.5 px-4">Categoría</th>
+                  <th className="py-2.5 px-4">Etiqueta Presupuesto</th>
                   <th className="py-2.5 px-4">Medio</th>
                   <th className="py-2.5 px-4">Observaciones</th>
                   <th className="py-2.5 px-6 text-right">Monto</th>
@@ -302,7 +401,9 @@ export function ReportsView({
                       {tx.type === 'income' ? 'Ingreso' : 'Gasto'}
                     </td>
                     <td className="py-2.5 px-4 font-medium text-slate-900">{tx.concept}</td>
-                    <td className="py-2.5 px-4 text-slate-600">{tx.categoryName}</td>
+                    <td className="py-2.5 px-4 text-slate-600">
+                      {tx.budgetName || tx.categoryName}
+                    </td>
                     <td className="py-2.5 px-4 text-slate-600 whitespace-nowrap">
                       {PAYMENT_METHOD_LABELS[tx.paymentMethod]}
                     </td>

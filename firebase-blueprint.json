@@ -7,134 +7,175 @@
       "properties": {
         "uid": {
           "type": "string",
-          "description": "Firebase Auth UID of the owner.",
           "minLength": 1,
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
         "displayName": {
           "type": "string",
-          "description": "User display name or username.",
           "minLength": 1,
           "maxLength": 80
         },
         "email": {
           "type": "string",
           "format": "email",
-          "description": "User email address (PII, strictly owner-only).",
           "maxLength": 160
         },
         "currency": {
           "type": "string",
-          "enum": ["PEN", "USD", "EUR", "MXN", "COP", "CLP"],
-          "description": "Preferred ISO currency code."
+          "enum": ["PEN", "USD", "EUR", "MXN", "COP", "CLP"]
         },
         "monthlyIncomeGoal": {
-          "type": "number",
-          "description": "Optional target monthly income or savings reference."
+          "type": "number"
         },
         "createdAt": {
           "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp of profile creation."
+          "format": "date-time"
         },
         "updatedAt": {
           "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp of last update."
+          "format": "date-time"
         }
       },
       "required": ["uid", "displayName", "email", "currency", "monthlyIncomeGoal", "createdAt", "updatedAt"]
     },
-    "Transaction": {
-      "title": "Transaction",
-      "description": "A personal financial movement (expense or income) with payment method, category, tags, date, and observations.",
+    "Period": {
+      "title": "Period",
+      "description": "A user-defined financial period with start and end dates for budgeting and expense tracking.",
       "type": "object",
       "properties": {
         "userId": {
           "type": "string",
-          "description": "Owner Firebase Auth UID.",
           "minLength": 1,
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80
+        },
+        "startDate": {
+          "type": "string",
+          "format": "date",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "endDate": {
+          "type": "string",
+          "format": "date",
+          "minLength": 10,
+          "maxLength": 10,
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        },
+        "isActive": {
+          "type": "boolean"
+        },
+        "notes": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "name", "startDate", "endDate", "isActive", "notes", "createdAt", "updatedAt"]
+    },
+    "Transaction": {
+      "title": "Transaction",
+      "description": "A personal financial movement (expense or income) tied to a period and optionally deducting from a budget tag.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "periodId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "budgetId": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "budgetName": {
+          "type": "string",
+          "maxLength": 64
+        },
         "type": {
           "type": "string",
-          "enum": ["expense", "income"],
-          "description": "Movement type: expense or income."
+          "enum": ["expense", "income"]
         },
         "date": {
           "type": "string",
           "format": "date",
-          "description": "Transaction date in YYYY-MM-DD format.",
           "minLength": 10,
           "maxLength": 10,
           "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
         },
         "amount": {
-          "type": "number",
-          "description": "Positive monetary amount."
+          "type": "number"
         },
         "concept": {
           "type": "string",
-          "description": "Where the expense was made or where the income came from (Gasto en / Ingreso en).",
           "minLength": 1,
           "maxLength": 140
         },
         "categoryId": {
           "type": "string",
-          "description": "Category identifier.",
           "minLength": 1,
           "maxLength": 64,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
         "categoryName": {
           "type": "string",
-          "description": "Denormalized category name for fast reporting and exports.",
           "minLength": 1,
           "maxLength": 64
         },
         "paymentMethod": {
           "type": "string",
-          "enum": ["yape", "plin", "sip", "efectivo", "tarjeta_credito", "tarjeta_debito"],
-          "description": "Payment channel used for the transaction."
+          "enum": ["yape", "plin", "sip", "efectivo", "tarjeta_credito", "tarjeta_debito"]
         },
         "tags": {
-          "type": "array",
-          "description": "Up to 8 expense/income tag labels."
+          "type": "array"
         },
         "notes": {
           "type": "string",
-          "description": "Dynamic observations and notes for the transaction.",
           "maxLength": 1000
         },
         "referenceCode": {
           "type": "string",
-          "description": "Optional operation number, receipt ID, or voucher reference.",
           "maxLength": 64
         },
         "status": {
           "type": "string",
-          "enum": ["confirmed", "pending"],
-          "description": "Settlement status of the transaction."
+          "enum": ["confirmed", "pending"]
         },
         "isRecurring": {
-          "type": "boolean",
-          "description": "Marks whether this movement is a recurring item."
+          "type": "boolean"
         },
         "createdAt": {
           "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp of creation."
+          "format": "date-time"
         },
         "updatedAt": {
           "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp of last update."
+          "format": "date-time"
         }
       },
       "required": [
         "userId",
+        "periodId",
+        "budgetId",
+        "budgetName",
         "type",
         "date",
         "amount",
@@ -153,66 +194,69 @@
     },
     "Budget": {
       "title": "Budget",
-      "description": "Monthly spending limit for a specific category or global budget.",
+      "description": "A budget tag with an initial amount for a period that decreases as expenses are logged against it.",
       "type": "object",
       "properties": {
         "userId": {
           "type": "string",
-          "description": "Owner Firebase Auth UID.",
           "minLength": 1,
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
+        "periodId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
         "categoryId": {
           "type": "string",
-          "description": "Category ID or 'global' for overall monthly budget.",
           "minLength": 1,
           "maxLength": 64,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
         "categoryName": {
           "type": "string",
-          "description": "Display label of the budgeted category.",
           "minLength": 1,
           "maxLength": 64
         },
         "month": {
           "type": "string",
-          "description": "YYYY-MM for a specific month or 'monthly' for recurring monthly budget.",
           "maxLength": 7,
           "pattern": "^([0-9]{4}-[0-9]{2}|monthly)$"
         },
         "limitAmount": {
-          "type": "number",
-          "description": "Maximum budgeted amount."
+          "type": "number"
         },
         "alertThreshold": {
-          "type": "number",
-          "description": "Percentage (10-100) at which warning alerts trigger."
+          "type": "number"
+        },
+        "color": {
+          "type": "string",
+          "enum": ["slate", "emerald", "teal", "amber", "rose", "indigo", "sky", "violet"]
         },
         "notes": {
           "type": "string",
-          "description": "Optional notes for this budget.",
           "maxLength": 300
         },
         "createdAt": {
           "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp of creation."
+          "format": "date-time"
         },
         "updatedAt": {
           "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp of last update."
+          "format": "date-time"
         }
       },
       "required": [
         "userId",
+        "periodId",
         "categoryId",
         "categoryName",
         "month",
         "limitAmount",
         "alertThreshold",
+        "color",
         "notes",
         "createdAt",
         "updatedAt"
@@ -225,36 +269,30 @@
       "properties": {
         "userId": {
           "type": "string",
-          "description": "Owner Firebase Auth UID.",
           "minLength": 1,
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
         "name": {
           "type": "string",
-          "description": "Tag name.",
           "minLength": 1,
           "maxLength": 32
         },
         "color": {
           "type": "string",
-          "enum": ["slate", "emerald", "teal", "amber", "rose", "indigo", "sky", "violet"],
-          "description": "Accent color token."
+          "enum": ["slate", "emerald", "teal", "amber", "rose", "indigo", "sky", "violet"]
         },
         "description": {
           "type": "string",
-          "description": "Optional description of when to use this tag.",
           "maxLength": 160
         },
         "createdAt": {
           "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp of creation."
+          "format": "date-time"
         },
         "updatedAt": {
           "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp of last update."
+          "format": "date-time"
         }
       },
       "required": ["userId", "name", "color", "description", "createdAt", "updatedAt"]
@@ -266,36 +304,30 @@
       "properties": {
         "userId": {
           "type": "string",
-          "description": "Owner Firebase Auth UID.",
           "minLength": 1,
           "maxLength": 128,
           "pattern": "^[a-zA-Z0-9_\\-]+$"
         },
         "name": {
           "type": "string",
-          "description": "Category display name.",
           "minLength": 1,
           "maxLength": 48
         },
         "type": {
           "type": "string",
-          "enum": ["expense", "income"],
-          "description": "Whether the category applies to expenses or income."
+          "enum": ["expense", "income"]
         },
         "color": {
           "type": "string",
-          "enum": ["slate", "emerald", "teal", "amber", "rose", "indigo", "sky", "violet"],
-          "description": "Accent color token."
+          "enum": ["slate", "emerald", "teal", "amber", "rose", "indigo", "sky", "violet"]
         },
         "createdAt": {
           "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp of creation."
+          "format": "date-time"
         },
         "updatedAt": {
           "type": "string",
-          "format": "date-time",
-          "description": "Server timestamp of last update."
+          "format": "date-time"
         }
       },
       "required": ["userId", "name", "type", "color", "createdAt", "updatedAt"]
@@ -306,13 +338,17 @@
       "schema": { "$ref": "#/entities/UserProfile" },
       "description": "Private user financial profile and workspace settings (owner-only)."
     },
+    "/users/{userId}/periods/{periodId}": {
+      "schema": { "$ref": "#/entities/Period" },
+      "description": "User-defined financial periods with start and end dates."
+    },
     "/users/{userId}/transactions/{transactionId}": {
       "schema": { "$ref": "#/entities/Transaction" },
-      "description": "User's private expense and income transactions."
+      "description": "User's private expense and income transactions linked to periods and budget tags."
     },
     "/users/{userId}/budgets/{budgetId}": {
       "schema": { "$ref": "#/entities/Budget" },
-      "description": "User's monthly category and global spending budgets."
+      "description": "User's budget tags with initial balances that decrease with expenses."
     },
     "/users/{userId}/tags/{tagId}": {
       "schema": { "$ref": "#/entities/Tag" },

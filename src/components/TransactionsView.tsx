@@ -91,6 +91,7 @@ export function TransactionsView({
         const hay = [
           t.concept,
           t.categoryName,
+          t.budgetName,
           t.notes,
           t.referenceCode,
           PAYMENT_METHOD_LABELS[t.paymentMethod],
@@ -410,6 +411,11 @@ export function TransactionsView({
                     </td>
                     <td className="py-3 px-4 text-xs text-slate-600 align-top">
                       <div className="text-slate-800">{tx.categoryName}</div>
+                      {tx.budgetName && (
+                        <div className="text-[11px] font-medium text-emerald-700 mt-0.5">
+                          Presupuesto: {tx.budgetName}
+                        </div>
+                      )}
                       {(tx.tags.length > 0 || tx.isRecurring) && (
                         <div className="text-[11px] text-slate-400 mt-0.5">
                           {tx.tags.map((t) => `#${t}`).join(' · ')}

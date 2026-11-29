@@ -12,6 +12,10 @@ service cloud.firestore {
       return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
     }
 
+    function isOptionalId(id) {
+      return id is string && (id.size() == 0 || (id.size() <= 64 && id.matches('^[a-zA-Z0-9_\\-]+$')));
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -87,20 +91,39 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    function isValidPeriod(data, userId) {
+      return data.keys().hasAll(['userId', 'name', 'startDate', 'endDate', 'isActive', 'notes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['userId', 'name', 'startDate', 'endDate', 'isActive', 'notes', 'createdAt', 'updatedAt'])
+        && isValidId(data.userId)
+        && data.userId == userId
+        && data.userId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 80
+        && isValidDateStr(data.startDate)
+        && isValidDateStr(data.endDate)
+        && data.endDate >= data.startDate
+        && data.isActive is bool
+        && data.notes is string && data.notes.size() <= 300
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
     function isValidTransaction(data, userId) {
       return data.keys().hasAll([
-          'userId', 'type', 'date', 'amount', 'concept', 'categoryId', 'categoryName',
-          'paymentMethod', 'tags', 'notes', 'referenceCode', 'status', 'isRecurring',
-          'createdAt', 'updatedAt'
+          'userId', 'periodId', 'budgetId', 'budgetName', 'type', 'date', 'amount', 'concept',
+          'categoryId', 'categoryName', 'paymentMethod', 'tags', 'notes', 'referenceCode',
+          'status', 'isRecurring', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'userId', 'type', 'date', 'amount', 'concept', 'categoryId', 'categoryName',
-          'paymentMethod', 'tags', 'notes', 'referenceCode', 'status', 'isRecurring',
-          'createdAt', 'updatedAt'
+          'userId', 'periodId', 'budgetId', 'budgetName', 'type', 'date', 'amount', 'concept',
+          'categoryId', 'categoryName', 'paymentMethod', 'tags', 'notes', 'referenceCode',
+          'status', 'isRecurring', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.userId)
         && data.userId == userId
         && data.userId == request.auth.uid
+        && isOptionalId(data.periodId)
+        && isOptionalId(data.budgetId)
+        && data.budgetName is string && data.budgetName.size() <= 64
         && data.type is string && data.type.size() <= 16 && data.type in ['expense', 'income']
         && isValidDateStr(data.date)
         && data.amount is number && data.amount > 0 && data.amount <= 999999999
@@ -119,21 +142,23 @@ service cloud.firestore {
 
     function isValidBudget(data, userId) {
       return data.keys().hasAll([
-          'userId', 'categoryId', 'categoryName', 'month', 'limitAmount',
-          'alertThreshold', 'notes', 'createdAt', 'updatedAt'
+          'userId', 'periodId', 'categoryId', 'categoryName', 'month', 'limitAmount',
+          'alertThreshold', 'color', 'notes', 'createdAt', 'updatedAt'
         ])
         && data.keys().hasOnly([
-          'userId', 'categoryId', 'categoryName', 'month', 'limitAmount',
-          'alertThreshold', 'notes', 'createdAt', 'updatedAt'
+          'userId', 'periodId', 'categoryId', 'categoryName', 'month', 'limitAmount',
+          'alertThreshold', 'color', 'notes', 'createdAt', 'updatedAt'
         ])
         && isValidId(data.userId)
         && data.userId == userId
         && data.userId == request.auth.uid
+        && isValidId(data.periodId) && data.periodId.size() <= 64
         && isValidId(data.categoryId) && data.categoryId.size() <= 64
         && data.categoryName is string && data.categoryName.size() >= 1 && data.categoryName.size() <= 64
         && isValidMonthStr(data.month)
         && data.limitAmount is number && data.limitAmount > 0 && data.limitAmount <= 999999999
         && data.alertThreshold is number && data.alertThreshold >= 10 && data.alertThreshold <= 100
+        && isValidColor(data.color)
         && data.notes is string && data.notes.size() <= 300
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -186,13 +211,49 @@ service cloud.firestore {
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          // Action: Update profile preferences
           incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'currency', 'monthlyIncomeGoal', 'updatedAt'])
         );
 
       allow delete: if isVerifiedOwner(userId)
         && isValidId(userId)
         && existing().uid == request.auth.uid;
+
+      match /periods/{periodId} {
+        allow list: if isVerifiedOwner(userId)
+          && existing().userId == request.auth.uid;
+
+        allow get: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(periodId)
+          && (resource == null || existing().userId == request.auth.uid);
+
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(periodId)
+          && isValidPeriod(incoming(), userId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time
+          && userDocExists(userId);
+
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(periodId)
+          && isValidPeriod(incoming(), userId)
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'startDate', 'endDate', 'isActive', 'notes', 'updatedAt']) ||
+            incoming().diff(existing()).affectedKeys().hasOnly(['isActive', 'updatedAt'])
+          )
+          && userDocExists(userId);
+
+        allow delete: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(periodId)
+          && existing().userId == request.auth.uid
+          && userDocExists(userId);
+      }
 
       match /transactions/{transactionId} {
         allow list: if isVerifiedOwner(userId)
@@ -219,12 +280,11 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && (
-            // Action: Edit full transaction details
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'type', 'date', 'amount', 'concept', 'categoryId', 'categoryName',
-              'paymentMethod', 'tags', 'notes', 'referenceCode', 'status', 'isRecurring', 'updatedAt'
+              'periodId', 'budgetId', 'budgetName', 'type', 'date', 'amount', 'concept',
+              'categoryId', 'categoryName', 'paymentMethod', 'tags', 'notes', 'referenceCode',
+              'status', 'isRecurring', 'updatedAt'
             ]) ||
-            // Action: Quick toggle status
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
           )
           && userDocExists(userId);
@@ -261,9 +321,9 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && (
-            // Action: Adjust budget limit and metadata
             incoming().diff(existing()).affectedKeys().hasOnly([
-              'categoryId', 'categoryName', 'month', 'limitAmount', 'alertThreshold', 'notes', 'updatedAt'
+              'periodId', 'categoryId', 'categoryName', 'month', 'limitAmount',
+              'alertThreshold', 'color', 'notes', 'updatedAt'
             ])
           )
           && userDocExists(userId);
@@ -300,7 +360,6 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && (
-            // Action: Edit tag name, color, or description
             incoming().diff(existing()).affectedKeys().hasOnly(['name', 'color', 'description', 'updatedAt'])
           )
           && userDocExists(userId);
@@ -337,7 +396,6 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && (
-            // Action: Edit category name, type, or color
             incoming().diff(existing()).affectedKeys().hasOnly(['name', 'type', 'color', 'updatedAt'])
           )
           && userDocExists(userId);

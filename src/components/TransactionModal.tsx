@@ -1,17 +1,22 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Calendar, Plus, Tag as TagIcon, X } from 'lucide-react';
 import {
+  Budget,
   CategoryItem,
   CurrencyCode,
   DYNAMIC_NOTE_SNIPPETS,
   LIMITS,
   PAYMENT_METHODS,
   PaymentMethod,
+  Period,
   SUGGESTED_TAGS,
   TagItem,
   Transaction,
   TransactionStatus,
   TransactionType,
+  computeBudgetBalances,
+  formatMoney,
+  formatPeriodRange,
   getCurrencySymbol,
   getTodayISO,
   getYesterdayISO,
@@ -25,9 +30,13 @@ interface TransactionModalProps {
   onQuickCreateCategory: (name: string, type: TransactionType) => Promise<CategoryItem>;
   categories: CategoryItem[];
   userTags: TagItem[];
+  activePeriod: Period | null;
+  periodBudgets: Budget[];
+  periodTransactions: Transaction[];
   currency: CurrencyCode;
   editingTransaction?: Transaction | null;
   defaultType?: TransactionType;
+  defaultBudgetId?: string;
 }
 
 export function TransactionModal({
@@ -37,15 +46,20 @@ export function TransactionModal({
   onQuickCreateCategory,
   categories,
   userTags,
+  activePeriod,
+  periodBudgets,
+  periodTransactions,
   currency,
   editingTransaction,
   defaultType = 'expense',
+  defaultBudgetId = '',
 }: TransactionModalProps) {
   const [type, setType] = useState<TransactionType>(defaultType);
   const [date, setDate] = useState<string>(getTodayISO());
   const [amount, setAmount] = useState<string>('');
   const [concept, setConcept] = useState<string>('');
   const [categoryId, setCategoryId] = useState<string>('');
+  const [budgetId, setBudgetId] = useState<string>('');
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('yape');
   const [selectedTags, setSelectedTags] = useState<string[]>([]);
   const [tagDraft, setTagDraft] = useState<string>('');
@@ -66,12 +80,26 @@ export function TransactionModal({
     [categories, type]
   );
 
+  // Exclude editing transaction when previewing live budget balances
+  const budgetSummaries = useMemo(() => {
+    const baseTxs = editingTransaction
+      ? periodTransactions.filter((t) => t.id !== editingTransaction.id)
+      : periodTransactions;
+    return computeBudgetBalances(periodBudgets, baseTxs);
+  }, [periodBudgets, periodTransactions, editingTransaction]);
+
+  const selectedBudgetSummary = useMemo(
+    () => budgetSummaries.find((s) => s.budget.id === budgetId) || null,
+    [budgetSummaries, budgetId]
+  );
+
   const availableTagSuggestions = useMemo(() => {
     const set = new Set<string>();
+    periodBudgets.forEach((b) => set.add(b.categoryName));
     userTags.forEach((t) => set.add(t.name));
     SUGGESTED_TAGS.forEach((t) => set.add(t));
     return Array.from(set);
-  }, [userTags]);
+  }, [periodBudgets, userTags]);
 
   useEffect(() => {
     if (!open) return;
@@ -86,6 +114,7 @@ export function TransactionModal({
       setAmount(String(editingTransaction.amount));
       setConcept(editingTransaction.concept);
       setCategoryId(editingTransaction.categoryId);
+      setBudgetId(editingTransaction.budgetId || '');
       setPaymentMethod(editingTransaction.paymentMethod);
       setSelectedTags(editingTransaction.tags || []);
       setNotes(editingTransaction.notes || '');
@@ -94,19 +123,32 @@ export function TransactionModal({
       setIsRecurring(Boolean(editingTransaction.isRecurring));
     } else {
       setType(defaultType);
-      setDate(getTodayISO());
+      const today = getTodayISO();
+      if (activePeriod && (today < activePeriod.startDate || today > activePeriod.endDate)) {
+        setDate(activePeriod.startDate);
+      } else {
+        setDate(today);
+      }
       setAmount('');
       setConcept('');
-      const firstCat = categories.find((c) => c.type === defaultType);
+      const targetBudget = defaultBudgetId
+        ? periodBudgets.find((b) => b.id === defaultBudgetId)
+        : undefined;
+      setBudgetId(defaultType === 'expense' && targetBudget ? targetBudget.id : '');
+
+      const matchedCat =
+        targetBudget &&
+        categories.find((c) => c.id === targetBudget.categoryId && c.type === defaultType);
+      const firstCat = matchedCat || categories.find((c) => c.type === defaultType);
       setCategoryId(firstCat?.id || '');
       setPaymentMethod('yape');
-      setSelectedTags([]);
+      setSelectedTags(targetBudget ? [targetBudget.categoryName] : []);
       setNotes('');
       setReferenceCode('');
       setStatus('confirmed');
       setIsRecurring(false);
     }
-  }, [open, editingTransaction, defaultType, categories]);
+  }, [open, editingTransaction, defaultType, defaultBudgetId, categories, activePeriod, periodBudgets]);
 
   // Keep category synced when user switches Gasto <-> Ingreso
   useEffect(() => {
@@ -115,11 +157,33 @@ export function TransactionModal({
     if (!valid && filteredCategories.length > 0) {
       setCategoryId(filteredCategories[0].id);
     }
+    if (type === 'income') {
+      setBudgetId('');
+    }
   }, [type, filteredCategories, categoryId, open]);
 
   if (!open) return null;
 
   const currencySymbol = getCurrencySymbol(currency);
+  const parsedDraftAmount = parseFloat(amount.replace(',', '.'));
+  const validDraftAmount = Number.isFinite(parsedDraftAmount) && parsedDraftAmount > 0 ? parsedDraftAmount : 0;
+
+  const handleBudgetSelect = (nextBudgetId: string) => {
+    setBudgetId(nextBudgetId);
+    const chosen = periodBudgets.find((b) => b.id === nextBudgetId);
+    if (chosen) {
+      // Sync category if budget is linked to an expense category
+      if (filteredCategories.some((c) => c.id === chosen.categoryId)) {
+        setCategoryId(chosen.categoryId);
+      }
+      // Also ensure budget tag is included in transaction tags
+      setSelectedTags((prev) => {
+        if (prev.some((t) => t.toLowerCase() === chosen.categoryName.toLowerCase())) return prev;
+        if (prev.length >= LIMITS.TAGS_MAX_COUNT) return prev;
+        return [chosen.categoryName.slice(0, LIMITS.TAG_NAME_MAX), ...prev];
+      });
+    }
+  };
 
   const toggleTag = (tagName: string) => {
     const clean = tagName.trim().replace(/^#+/, '').slice(0, LIMITS.TAG_NAME_MAX);
@@ -137,7 +201,10 @@ export function TransactionModal({
   const handleAddDraftTag = () => {
     const clean = tagDraft.trim().replace(/^#+/, '').slice(0, LIMITS.TAG_NAME_MAX);
     if (!clean) return;
-    if (!selectedTags.some((t) => t.toLowerCase() === clean.toLowerCase()) && selectedTags.length < LIMITS.TAGS_MAX_COUNT) {
+    if (
+      !selectedTags.some((t) => t.toLowerCase() === clean.toLowerCase()) &&
+      selectedTags.length < LIMITS.TAGS_MAX_COUNT
+    ) {
       setSelectedTags((prev) => [...prev, clean]);
     }
     setTagDraft('');
@@ -183,7 +250,11 @@ export function TransactionModal({
       return;
     }
     if (!concept.trim()) {
-      setError(type === 'expense' ? 'Indica en qué realizaste el gasto.' : 'Indica de dónde proviene el ingreso.');
+      setError(
+        type === 'expense'
+          ? 'Indica en qué realizaste el gasto.'
+          : 'Indica de dónde proviene el ingreso.'
+      );
       return;
     }
     if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
@@ -195,10 +266,27 @@ export function TransactionModal({
       filteredCategories.find((c) => c.id === categoryId) ||
       filteredCategories[0] || { id: 'cat_otros_gastos', name: 'Otros' };
 
+    const linkedBudget =
+      type === 'expense' && budgetId
+        ? periodBudgets.find((b) => b.id === budgetId)
+        : undefined;
+
+    const finalTags = [...selectedTags];
+    if (
+      linkedBudget &&
+      !finalTags.some((t) => t.toLowerCase() === linkedBudget.categoryName.toLowerCase()) &&
+      finalTags.length < LIMITS.TAGS_MAX_COUNT
+    ) {
+      finalTags.unshift(linkedBudget.categoryName.slice(0, LIMITS.TAG_NAME_MAX));
+    }
+
     setSaving(true);
     try {
       await onSave(
         {
+          periodId: editingTransaction?.periodId || activePeriod?.id || '',
+          budgetId: linkedBudget?.id || '',
+          budgetName: linkedBudget?.categoryName || '',
           type,
           date,
           amount: Number(parsedAmount.toFixed(2)),
@@ -206,7 +294,7 @@ export function TransactionModal({
           categoryId: cat.id,
           categoryName: cat.name,
           paymentMethod,
-          tags: selectedTags,
+          tags: finalTags,
           notes: notes.trim().slice(0, LIMITS.NOTES_MAX),
           referenceCode: referenceCode.trim().slice(0, LIMITS.REFERENCE_MAX),
           status,
@@ -238,7 +326,9 @@ export function TransactionModal({
               {editingTransaction ? 'Editar movimiento' : 'Registrar movimiento'}
             </h2>
             <p className="text-xs text-slate-500 mt-0.5">
-              Guarda fecha, monto, medio de pago, categoría, etiquetas y observaciones.
+              {activePeriod
+                ? `Período activo: ${activePeriod.name} (${formatPeriodRange(activePeriod.startDate, activePeriod.endDate)})`
+                : 'Guarda fecha, monto, medio de pago, etiqueta de presupuesto y observaciones.'}
             </p>
           </div>
           <button
@@ -346,6 +436,65 @@ export function TransactionModal({
             </div>
           </div>
 
+          {/* Budget Tag Deduction Selector (for Expenses) */}
+          {type === 'expense' && (
+            <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+              <div className="flex items-center justify-between">
+                <label htmlFor="tx-budget" className="block text-xs font-semibold text-slate-800">
+                  Etiqueta de presupuesto a descontar
+                </label>
+                <span className="text-[11px] text-slate-500">
+                  Rebaja automáticamente el saldo
+                </span>
+              </div>
+              <select
+                id="tx-budget"
+                value={budgetId}
+                onChange={(e) => handleBudgetSelect(e.target.value)}
+                className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white text-slate-900 focus:outline-none focus:border-emerald-600"
+              >
+                <option value="">Sin etiqueta de presupuesto (solo categoría)</option>
+                {budgetSummaries.map((s) => (
+                  <option key={s.budget.id} value={s.budget.id}>
+                    {s.budget.categoryName} — Disponible: {formatMoney(s.remainingAmount, currency)}
+                  </option>
+                ))}
+              </select>
+
+              {selectedBudgetSummary && (
+                <div className="pt-2 border-t border-slate-200/80 flex flex-wrap items-center justify-between gap-2 text-xs font-mono-num">
+                  <span className="text-slate-600">
+                    Saldo actual:{' '}
+                    <strong className="text-slate-900">
+                      {formatMoney(selectedBudgetSummary.remainingAmount, currency)}
+                    </strong>
+                  </span>
+                  {validDraftAmount > 0 && (
+                    <span
+                      className={
+                        selectedBudgetSummary.remainingAmount - validDraftAmount >= 0
+                          ? 'text-emerald-700 font-semibold'
+                          : 'text-rose-700 font-semibold'
+                      }
+                    >
+                      Nuevo saldo:{' '}
+                      {formatMoney(
+                        selectedBudgetSummary.remainingAmount - validDraftAmount,
+                        currency
+                      )}
+                    </span>
+                  )}
+                </div>
+              )}
+
+              {budgetSummaries.length === 0 && (
+                <p className="text-[11px] text-slate-500">
+                  Aún no creas etiquetas de presupuesto para este período. Puedes crearlas en la pestaña «Presupuesto».
+                </p>
+              )}
+            </div>
+          )}
+
           {/* Gasto en / Ingreso en */}
           <div>
             <label htmlFor="tx-concept" className="block text-xs font-medium text-slate-700 mb-1.5">
@@ -419,9 +568,7 @@ export function TransactionModal({
 
           {/* Payment Method Grid */}
           <div>
-            <span className="block text-xs font-medium text-slate-700 mb-1.5">
-              Medio de pago
-            </span>
+            <span className="block text-xs font-medium text-slate-700 mb-1.5">Medio de pago</span>
             <div className="grid grid-cols-2 sm:grid-cols-3 gap-2">
               {PAYMENT_METHODS.map((pm) => {
                 const active = paymentMethod === pm.id;
@@ -601,7 +748,7 @@ export function TransactionModal({
             <span>Marcar como movimiento recurrente (ej. alquiler, suscripciones, sueldo)</span>
           </label>
 
-          {/* Footer actions inside form */}
+          {/* Footer actions */}
           <div className="pt-4 border-t border-slate-200 flex items-center justify-end gap-3">
             <button
               type="button"

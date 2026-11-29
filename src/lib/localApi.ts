@@ -3,6 +3,7 @@ import type {
   Budget,
   CategoryItem,
   CurrencyCode,
+  Period,
   TagItem,
   Transaction,
   TransactionStatus,
@@ -13,10 +14,11 @@ import {
   LIMITS,
   generateDocId,
   getCurrentMonthISO,
+  getMonthDateRange,
   getTodayISO,
   sanitizeId,
 } from '../types/finance';
-import type { BudgetInput, TransactionInput } from './financeService';
+import type { BudgetInput, PeriodInput, TransactionInput } from './financeService';
 
 // Session token & active user held strictly in JS memory (never in localStorage/sessionStorage)
 let inMemoryToken: string | null = null;
@@ -45,6 +47,7 @@ export interface LocalUser extends UserProfile {
 
 export interface LocalWorkspaceData {
   profile: LocalUser;
+  periods: Period[];
   transactions: Transaction[];
   budgets: Budget[];
   tags: TagItem[];
@@ -62,6 +65,7 @@ interface StoredLocalAccount {
   isAdmin: boolean;
   currency: CurrencyCode;
   monthlyIncomeGoal: number;
+  periods?: Period[];
   transactions: Transaction[];
   budgets: Budget[];
   tags: TagItem[];
@@ -75,6 +79,10 @@ const STATIC_ADMIN_USERNAME = 'admin';
 
 function openVaultDb(): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
+    if (typeof indexedDB === 'undefined') {
+      reject(new Error('El navegador no permite almacenamiento IndexedDB en este contexto.'));
+      return;
+    }
     const req = indexedDB.open(IDB_NAME, 1);
     req.onupgradeneeded = () => {
       const db = req.result;
@@ -135,6 +143,9 @@ async function hashPasswordBrowser(
   password: string,
   saltHex?: string
 ): Promise<{ hashHex: string; saltHex: string }> {
+  if (!crypto?.subtle) {
+    throw new Error('Tu navegador requiere HTTPS para cifrar contraseñas localmente.');
+  }
   const saltBytes = saltHex
     ? hexToBytes(saltHex)
     : crypto.getRandomValues(new Uint8Array(16));
@@ -179,13 +190,32 @@ function accountToWorkspace(acc: StoredLocalAccount): LocalWorkspaceData {
     monthlyIncomeGoal: acc.monthlyIncomeGoal,
     isAdmin: acc.isAdmin,
   };
-  const sortedTxs = [...acc.transactions].sort((a, b) => b.date.localeCompare(a.date));
+  const normalizedTxs: Transaction[] = [...(acc.transactions || [])]
+    .map((t) => ({
+      ...t,
+      periodId: t.periodId || '',
+      budgetId: t.budgetId || '',
+      budgetName: t.budgetName || '',
+    }))
+    .sort((a, b) => b.date.localeCompare(a.date));
+
+  const normalizedBudgets: Budget[] = [...(acc.budgets || [])].map((b) => ({
+    ...b,
+    periodId: b.periodId || 'all',
+    color: b.color || 'emerald',
+  }));
+
+  const sortedPeriods: Period[] = [...(acc.periods || [])].sort((a, b) =>
+    b.startDate.localeCompare(a.startDate)
+  );
+
   return {
     profile,
-    transactions: sortedTxs,
-    budgets: [...acc.budgets],
-    tags: [...acc.tags].sort((a, b) => a.name.localeCompare(b.name, 'es')),
-    categories: [...acc.categories].sort((a, b) => a.name.localeCompare(b.name, 'es')),
+    periods: sortedPeriods,
+    transactions: normalizedTxs,
+    budgets: normalizedBudgets,
+    tags: [...(acc.tags || [])].sort((a, b) => a.name.localeCompare(b.name, 'es')),
+    categories: [...(acc.categories || [])].sort((a, b) => a.name.localeCompare(b.name, 'es')),
   };
 }
 
@@ -197,6 +227,7 @@ async function requireStaticAccount(): Promise<StoredLocalAccount> {
   if (!acc) {
     throw new Error('Cuenta no encontrada en este navegador.');
   }
+  if (!acc.periods) acc.periods = [];
   return acc;
 }
 
@@ -212,6 +243,10 @@ function sanitizeTagsClient(tags: string[]): string[] {
     if (out.length >= LIMITS.TAGS_MAX_COUNT) break;
   }
   return out;
+}
+
+function sanitizeOptionalId(raw?: string): string {
+  return (raw || '').replace(/[^a-zA-Z0-9_-]/g, '').slice(0, 64);
 }
 
 // --- Express Server API Request Helper ---
@@ -259,7 +294,7 @@ async function isServerBackendAvailable(): Promise<boolean> {
       return true;
     }
   } catch {
-    // No backend available (static hosting like GitHub Pages)
+    // Static host (e.g. GitHub Pages)
   }
   backendAvailable = false;
   return false;
@@ -276,13 +311,22 @@ export async function fetchAuthStatus(): Promise<LocalAuthStatus> {
     return { ...data, storageMode: 'server' };
   }
 
-  const admin = await idbGetAccount(STATIC_ADMIN_UID);
-  return {
-    adminUsername: STATIC_ADMIN_USERNAME,
-    adminClaimed: Boolean(admin),
-    envConfigured: false,
-    storageMode: 'browser',
-  };
+  try {
+    const admin = await idbGetAccount(STATIC_ADMIN_UID);
+    return {
+      adminUsername: STATIC_ADMIN_USERNAME,
+      adminClaimed: Boolean(admin),
+      envConfigured: false,
+      storageMode: 'browser',
+    };
+  } catch {
+    return {
+      adminUsername: STATIC_ADMIN_USERNAME,
+      adminClaimed: false,
+      envConfigured: false,
+      storageMode: 'browser',
+    };
+  }
 }
 
 export async function claimAdminAccount(
@@ -321,6 +365,7 @@ export async function claimAdminAccount(
     isAdmin: true,
     currency: 'PEN',
     monthlyIncomeGoal: 0,
+    periods: [],
     transactions: [],
     budgets: [],
     tags: [],
@@ -379,6 +424,7 @@ export async function registerLocalAccount(input: {
     isAdmin: false,
     currency: 'PEN',
     monthlyIncomeGoal: 0,
+    periods: [],
     transactions: [],
     budgets: [],
     tags: [],
@@ -497,6 +543,91 @@ export async function updateLocalProfile(updates: {
   return accountToWorkspace(acc).profile;
 }
 
+// --- Periods CRUD ---
+export async function createLocalPeriod(input: PeriodInput): Promise<Period> {
+  if (await isServerBackendAvailable()) {
+    const res = await apiRequest<{ period: Period }>('/api/periods', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    return res.period;
+  }
+  if (input.endDate < input.startDate) {
+    throw new Error('La fecha de fin debe ser igual o posterior a la fecha de inicio.');
+  }
+  const acc = await requireStaticAccount();
+  const period: Period = {
+    id: generateDocId('per'),
+    userId: acc.uid,
+    name: input.name.trim().slice(0, LIMITS.PERIOD_NAME_MAX) || 'Periodo financiero',
+    startDate: input.startDate,
+    endDate: input.endDate,
+    isActive: Boolean(input.isActive),
+    notes: input.notes.trim().slice(0, LIMITS.BUDGET_NOTES_MAX),
+  };
+  const existing = acc.periods || [];
+  acc.periods = [
+    period,
+    ...existing.map((p) => (period.isActive ? { ...p, isActive: false } : p)),
+  ];
+  await idbPutAccount(acc);
+  return period;
+}
+
+export async function updateLocalPeriod(id: string, input: PeriodInput): Promise<Period> {
+  if (await isServerBackendAvailable()) {
+    const res = await apiRequest<{ period: Period }>(`/api/periods/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
+    return res.period;
+  }
+  if (input.endDate < input.startDate) {
+    throw new Error('La fecha de fin debe ser igual o posterior a la fecha de inicio.');
+  }
+  const acc = await requireStaticAccount();
+  const updated: Period = {
+    id,
+    userId: acc.uid,
+    name: input.name.trim().slice(0, LIMITS.PERIOD_NAME_MAX) || 'Periodo financiero',
+    startDate: input.startDate,
+    endDate: input.endDate,
+    isActive: Boolean(input.isActive),
+    notes: input.notes.trim().slice(0, LIMITS.BUDGET_NOTES_MAX),
+  };
+  acc.periods = (acc.periods || []).map((p) => {
+    if (p.id === id) return updated;
+    return updated.isActive ? { ...p, isActive: false } : p;
+  });
+  await idbPutAccount(acc);
+  return updated;
+}
+
+export async function setActiveLocalPeriod(id: string): Promise<void> {
+  if (await isServerBackendAvailable()) {
+    await apiRequest(`/api/periods/${encodeURIComponent(id)}/activate`, {
+      method: 'PATCH',
+    });
+    return;
+  }
+  const acc = await requireStaticAccount();
+  acc.periods = (acc.periods || []).map((p) => ({ ...p, isActive: p.id === id }));
+  await idbPutAccount(acc);
+}
+
+export async function deleteLocalPeriod(id: string): Promise<void> {
+  if (await isServerBackendAvailable()) {
+    await apiRequest(`/api/periods/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+    return;
+  }
+  const acc = await requireStaticAccount();
+  acc.periods = (acc.periods || []).filter((p) => p.id !== id);
+  await idbPutAccount(acc);
+}
+
+// --- Transactions CRUD ---
 export async function createLocalTransaction(input: TransactionInput): Promise<Transaction> {
   if (await isServerBackendAvailable()) {
     const res = await apiRequest<{ transaction: Transaction }>('/api/transactions', {
@@ -509,6 +640,9 @@ export async function createLocalTransaction(input: TransactionInput): Promise<T
   const tx: Transaction = {
     id: generateDocId('tx'),
     userId: acc.uid,
+    periodId: sanitizeOptionalId(input.periodId),
+    budgetId: sanitizeOptionalId(input.budgetId),
+    budgetName: input.budgetName.trim().slice(0, LIMITS.CATEGORY_NAME_MAX),
     type: input.type,
     date: /^\d{4}-\d{2}-\d{2}$/.test(input.date) ? input.date : getTodayISO(),
     amount: Number(Math.max(0.01, input.amount).toFixed(2)),
@@ -545,6 +679,9 @@ export async function updateLocalTransaction(
   const updated: Transaction = {
     id,
     userId: acc.uid,
+    periodId: sanitizeOptionalId(input.periodId),
+    budgetId: sanitizeOptionalId(input.budgetId),
+    budgetName: input.budgetName.trim().slice(0, LIMITS.CATEGORY_NAME_MAX),
     type: input.type,
     date: /^\d{4}-\d{2}-\d{2}$/.test(input.date) ? input.date : getTodayISO(),
     amount: Number(Math.max(0.01, input.amount).toFixed(2)),
@@ -591,6 +728,7 @@ export async function deleteLocalTransaction(id: string): Promise<void> {
   await idbPutAccount(acc);
 }
 
+// --- Budgets CRUD ---
 export async function createLocalBudget(input: BudgetInput): Promise<Budget> {
   if (await isServerBackendAvailable()) {
     const res = await apiRequest<{ budget: Budget }>('/api/budgets', {
@@ -603,11 +741,13 @@ export async function createLocalBudget(input: BudgetInput): Promise<Budget> {
   const budget: Budget = {
     id: generateDocId('bgt'),
     userId: acc.uid,
+    periodId: sanitizeId(input.periodId || 'all'),
     categoryId: sanitizeId(input.categoryId),
     categoryName: input.categoryName.trim().slice(0, LIMITS.CATEGORY_NAME_MAX),
     month: input.month,
     limitAmount: Number(Math.max(1, input.limitAmount).toFixed(2)),
     alertThreshold: Math.max(10, Math.min(100, Math.round(input.alertThreshold || 80))),
+    color: input.color || 'emerald',
     notes: input.notes.trim().slice(0, LIMITS.BUDGET_NOTES_MAX),
   };
   acc.budgets = [budget, ...acc.budgets];
@@ -627,11 +767,13 @@ export async function updateLocalBudget(id: string, input: BudgetInput): Promise
   const updated: Budget = {
     id,
     userId: acc.uid,
+    periodId: sanitizeId(input.periodId || 'all'),
     categoryId: sanitizeId(input.categoryId),
     categoryName: input.categoryName.trim().slice(0, LIMITS.CATEGORY_NAME_MAX),
     month: input.month,
     limitAmount: Number(Math.max(1, input.limitAmount).toFixed(2)),
     alertThreshold: Math.max(10, Math.min(100, Math.round(input.alertThreshold || 80))),
+    color: input.color || 'emerald',
     notes: input.notes.trim().slice(0, LIMITS.BUDGET_NOTES_MAX),
   };
   acc.budgets = acc.budgets.map((b) => (b.id === id ? updated : b));
@@ -651,6 +793,7 @@ export async function deleteLocalBudget(id: string): Promise<void> {
   await idbPutAccount(acc);
 }
 
+// --- Tags & Categories CRUD ---
 export async function createLocalTag(input: {
   name: string;
   color: AccentColor;
@@ -756,12 +899,87 @@ export async function seedLocalSampleData(): Promise<void> {
   }
   const acc = await requireStaticAccount();
   const month = getCurrentMonthISO();
+  const range = getMonthDateRange(month);
   const makeDate = (day: number) => `${month}-${String(Math.min(day, 28)).padStart(2, '0')}`;
+
+  let activePeriod = (acc.periods || []).find((p) => p.isActive) || (acc.periods || [])[0];
+  if (!activePeriod) {
+    activePeriod = {
+      id: generateDocId('per'),
+      userId: acc.uid,
+      name: range.label,
+      startDate: range.startDate,
+      endDate: range.endDate,
+      isActive: true,
+      notes: 'Periodo mensual de ejemplo.',
+    };
+    acc.periods = [activePeriod];
+  }
+  const periodId = activePeriod.id;
+
+  const bgtViviendaId = generateDocId('bgt');
+  const bgtAlimId = generateDocId('bgt');
+  const bgtServId = generateDocId('bgt');
+  const bgtTransId = generateDocId('bgt');
+
+  const sampleBudgets: Budget[] = [
+    {
+      id: bgtViviendaId,
+      userId: acc.uid,
+      periodId,
+      categoryId: 'cat_vivienda',
+      categoryName: 'Vivienda y Alquiler',
+      month,
+      limitAmount: 1500,
+      alertThreshold: 85,
+      color: 'slate',
+      notes: 'Alquiler y mantenimiento del departamento.',
+    },
+    {
+      id: bgtAlimId,
+      userId: acc.uid,
+      periodId,
+      categoryId: 'cat_alimentacion',
+      categoryName: 'Alimentación',
+      month,
+      limitAmount: 900,
+      alertThreshold: 80,
+      color: 'emerald',
+      notes: 'Supermercado, mercados y almuerzos.',
+    },
+    {
+      id: bgtServId,
+      userId: acc.uid,
+      periodId,
+      categoryId: 'cat_servicios',
+      categoryName: 'Servicios y Hogar',
+      month,
+      limitAmount: 350,
+      alertThreshold: 80,
+      color: 'sky',
+      notes: 'Luz, agua, internet y telefonía.',
+    },
+    {
+      id: bgtTransId,
+      userId: acc.uid,
+      periodId,
+      categoryId: 'cat_transporte',
+      categoryName: 'Transporte y Otros',
+      month,
+      limitAmount: 500,
+      alertThreshold: 75,
+      color: 'indigo',
+      notes: 'Movilidad, combustible y gastos variables.',
+    },
+  ];
 
   const sampleTxs: Transaction[] = [
     {
       id: generateDocId('tx'),
       userId: acc.uid,
+      periodId,
+      budgetId: '',
+      budgetName: '',
       type: 'income',
       date: makeDate(1),
       amount: 4800,
@@ -778,6 +996,9 @@ export async function seedLocalSampleData(): Promise<void> {
     {
       id: generateDocId('tx'),
       userId: acc.uid,
+      periodId,
+      budgetId: bgtViviendaId,
+      budgetName: 'Vivienda y Alquiler',
       type: 'expense',
       date: makeDate(2),
       amount: 1450,
@@ -785,7 +1006,7 @@ export async function seedLocalSampleData(): Promise<void> {
       categoryId: 'cat_vivienda',
       categoryName: 'Vivienda y Alquiler',
       paymentMethod: 'sip',
-      tags: ['Fijo', 'Recurrente'],
+      tags: ['Vivienda y Alquiler', 'Fijo'],
       notes: 'Pago del periodo mensual. Comprobante guardado.',
       referenceCode: 'OP-884120',
       status: 'confirmed',
@@ -794,6 +1015,9 @@ export async function seedLocalSampleData(): Promise<void> {
     {
       id: generateDocId('tx'),
       userId: acc.uid,
+      periodId,
+      budgetId: bgtAlimId,
+      budgetName: 'Alimentación',
       type: 'expense',
       date: makeDate(4),
       amount: 248.5,
@@ -801,7 +1025,7 @@ export async function seedLocalSampleData(): Promise<void> {
       categoryId: 'cat_alimentacion',
       categoryName: 'Alimentación',
       paymentMethod: 'tarjeta_debito',
-      tags: ['Necesario', 'Familia'],
+      tags: ['Alimentación', 'Familia'],
       notes: 'Compras de despensa semanal y frutas.',
       referenceCode: 'POS-49201',
       status: 'confirmed',
@@ -810,6 +1034,9 @@ export async function seedLocalSampleData(): Promise<void> {
     {
       id: generateDocId('tx'),
       userId: acc.uid,
+      periodId,
+      budgetId: bgtServId,
+      budgetName: 'Servicios y Hogar',
       type: 'expense',
       date: makeDate(7),
       amount: 149.9,
@@ -817,7 +1044,7 @@ export async function seedLocalSampleData(): Promise<void> {
       categoryId: 'cat_servicios',
       categoryName: 'Servicios (Luz, Agua, Internet)',
       paymentMethod: 'yape',
-      tags: ['Fijo', 'Recurrente'],
+      tags: ['Servicios y Hogar', 'Fijo'],
       notes: 'Pago de servicio mensual sin comisión.',
       referenceCode: 'YAPE-77319',
       status: 'confirmed',
@@ -826,6 +1053,9 @@ export async function seedLocalSampleData(): Promise<void> {
     {
       id: generateDocId('tx'),
       userId: acc.uid,
+      periodId,
+      budgetId: '',
+      budgetName: '',
       type: 'income',
       date: makeDate(10),
       amount: 950,
@@ -842,6 +1072,9 @@ export async function seedLocalSampleData(): Promise<void> {
     {
       id: generateDocId('tx'),
       userId: acc.uid,
+      periodId,
+      budgetId: bgtAlimId,
+      budgetName: 'Alimentación',
       type: 'expense',
       date: makeDate(12),
       amount: 86,
@@ -849,7 +1082,7 @@ export async function seedLocalSampleData(): Promise<void> {
       categoryId: 'cat_alimentacion',
       categoryName: 'Alimentación',
       paymentMethod: 'yape',
-      tags: ['Variable', 'Compartido'],
+      tags: ['Alimentación', 'Compartido'],
       notes: 'Gasto compartido entre 2 personas.',
       referenceCode: 'YAPE-91204',
       status: 'confirmed',
@@ -858,6 +1091,9 @@ export async function seedLocalSampleData(): Promise<void> {
     {
       id: generateDocId('tx'),
       userId: acc.uid,
+      periodId,
+      budgetId: bgtTransId,
+      budgetName: 'Transporte y Otros',
       type: 'expense',
       date: makeDate(15),
       amount: 120,
@@ -865,7 +1101,7 @@ export async function seedLocalSampleData(): Promise<void> {
       categoryId: 'cat_transporte',
       categoryName: 'Transporte y Movilidad',
       paymentMethod: 'efectivo',
-      tags: ['Variable'],
+      tags: ['Transporte y Otros', 'Variable'],
       notes: 'Recarga y pasajes de la quincena.',
       referenceCode: '',
       status: 'confirmed',
@@ -874,51 +1110,21 @@ export async function seedLocalSampleData(): Promise<void> {
     {
       id: generateDocId('tx'),
       userId: acc.uid,
+      periodId,
+      budgetId: bgtAlimId,
+      budgetName: 'Alimentación',
       type: 'expense',
       date: makeDate(19),
-      amount: 310,
-      concept: 'Curso de finanzas y libros',
-      categoryId: 'cat_educacion',
-      categoryName: 'Educación y Cursos',
-      paymentMethod: 'tarjeta_credito',
-      tags: ['Ahorro', 'Trabajo'],
-      notes: 'Cuota 1/3 sin intereses con tarjeta de crédito.',
-      referenceCode: 'TC-55102',
-      status: 'confirmed',
-      isRecurring: false,
-    },
-  ];
-
-  const sampleBudgets: Budget[] = [
-    {
-      id: generateDocId('bgt'),
-      userId: acc.uid,
-      categoryId: 'global',
-      categoryName: 'Presupuesto Global Mensual',
-      month: 'monthly',
-      limitAmount: 3500,
-      alertThreshold: 80,
-      notes: 'Tope general para mantener al menos 30% de ahorro mensual.',
-    },
-    {
-      id: generateDocId('bgt'),
-      userId: acc.uid,
+      amount: 165.5,
+      concept: 'Mercado semanal y verduras',
       categoryId: 'cat_alimentacion',
       categoryName: 'Alimentación',
-      month: 'monthly',
-      limitAmount: 900,
-      alertThreshold: 80,
-      notes: 'Supermercado, mercados y restaurantes.',
-    },
-    {
-      id: generateDocId('bgt'),
-      userId: acc.uid,
-      categoryId: 'cat_entretenimiento',
-      categoryName: 'Entretenimiento y Ocio',
-      month: 'monthly',
-      limitAmount: 400,
-      alertThreshold: 75,
-      notes: 'Salidas, cine y suscripciones.',
+      paymentMethod: 'plin',
+      tags: ['Alimentación', 'Familia'],
+      notes: 'Reposición de frutas, verduras y abarrotes.',
+      referenceCode: 'PLIN-55102',
+      status: 'confirmed',
+      isRecurring: false,
     },
   ];
 

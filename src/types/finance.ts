@@ -34,9 +34,24 @@ export interface UserProfile {
   updatedAt?: Timestamp | null;
 }
 
+export interface Period {
+  id: string;
+  userId: string;
+  name: string;
+  startDate: string; // YYYY-MM-DD
+  endDate: string;   // YYYY-MM-DD
+  isActive: boolean;
+  notes: string;
+  createdAt?: Timestamp | null;
+  updatedAt?: Timestamp | null;
+}
+
 export interface Transaction {
   id: string;
   userId: string;
+  periodId: string;
+  budgetId: string;
+  budgetName: string;
   type: TransactionType;
   date: string; // YYYY-MM-DD
   amount: number;
@@ -56,11 +71,13 @@ export interface Transaction {
 export interface Budget {
   id: string;
   userId: string;
-  categoryId: string; // 'global' or category ID
-  categoryName: string;
+  periodId: string; // Specific period ID or 'all'
+  categoryId: string; // 'global', category ID, or custom tag ID
+  categoryName: string; // Budget tag label (e.g. "Alimentación", "Alquiler", "Viaje")
   month: string; // 'monthly' or YYYY-MM
   limitAmount: number;
   alertThreshold: number; // 10 - 100
+  color: AccentColor;
   notes: string;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
@@ -85,6 +102,23 @@ export interface CategoryItem {
   isDefault?: boolean;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;
+}
+
+export interface BudgetLedgerEntry {
+  transaction: Transaction;
+  balanceBefore: number;
+  deducted: number;
+  balanceAfter: number;
+}
+
+export interface BudgetBalanceSummary {
+  budget: Budget;
+  initialAmount: number;
+  totalSpent: number;
+  remainingAmount: number;
+  percentUsed: number;
+  status: 'Dentro de límite' | 'Cerca del límite' | 'Excedido';
+  entries: BudgetLedgerEntry[];
 }
 
 export const PAYMENT_METHODS: {
@@ -138,7 +172,6 @@ export const ACCENT_COLORS: {
 ];
 
 export const DEFAULT_CATEGORIES: CategoryItem[] = [
-  // Gastos
   { id: 'cat_alimentacion', name: 'Alimentación', type: 'expense', color: 'emerald', isDefault: true },
   { id: 'cat_vivienda', name: 'Vivienda y Alquiler', type: 'expense', color: 'slate', isDefault: true },
   { id: 'cat_servicios', name: 'Servicios (Luz, Agua, Internet)', type: 'expense', color: 'sky', isDefault: true },
@@ -149,7 +182,6 @@ export const DEFAULT_CATEGORIES: CategoryItem[] = [
   { id: 'cat_compras', name: 'Compras Personales', type: 'expense', color: 'violet', isDefault: true },
   { id: 'cat_deudas', name: 'Cuotas y Tarjetas', type: 'expense', color: 'rose', isDefault: true },
   { id: 'cat_otros_gastos', name: 'Otros Gastos', type: 'expense', color: 'slate', isDefault: true },
-  // Ingresos
   { id: 'cat_salario', name: 'Salario / Sueldo', type: 'income', color: 'emerald', isDefault: true },
   { id: 'cat_freelance', name: 'Honorarios / Freelance', type: 'income', color: 'teal', isDefault: true },
   { id: 'cat_negocio', name: 'Ventas y Negocio', type: 'income', color: 'sky', isDefault: true },
@@ -180,9 +212,9 @@ export const DYNAMIC_NOTE_SNIPPETS: { label: string; text: string }[] = [
   { label: 'Sin recargo', text: 'Transferencia directa sin comisión.' },
 ];
 
-// Blueprint-synchronized validation constants
 export const LIMITS = {
   DISPLAY_NAME_MAX: 80,
+  PERIOD_NAME_MAX: 80,
   CONCEPT_MAX: 140,
   CATEGORY_NAME_MAX: 64,
   TAG_NAME_MAX: 32,
@@ -243,6 +275,98 @@ export function getCurrentMonthISO(): string {
   return getTodayISO().slice(0, 7);
 }
 
+export function getMonthDateRange(yearMonth?: string): { startDate: string; endDate: string; label: string } {
+  const ym = yearMonth || getCurrentMonthISO();
+  const [y, m] = ym.split('-').map(Number);
+  const lastDay = new Date(y, m, 0).getDate();
+  return {
+    startDate: `${ym}-01`,
+    endDate: `${ym}-${String(lastDay).padStart(2, '0')}`,
+    label: formatMonthLabel(ym),
+  };
+}
+
+export function getDaysInPeriod(startDate: string, endDate: string): number {
+  const s = new Date(`${startDate}T00:00:00`);
+  const e = new Date(`${endDate}T00:00:00`);
+  const diff = Math.round((e.getTime() - s.getTime()) / (1000 * 60 * 60 * 24)) + 1;
+  return Number.isFinite(diff) && diff > 0 ? diff : 1;
+}
+
+export function getRemainingDaysInPeriod(startDate: string, endDate: string): number {
+  const today = getTodayISO();
+  if (today > endDate) return 0;
+  const from = today < startDate ? startDate : today;
+  return getDaysInPeriod(from, endDate);
+}
+
+export function isTxInPeriod(tx: Transaction, period: Period | null): boolean {
+  if (!period) return true;
+  if (tx.periodId && tx.periodId === period.id) return true;
+  return tx.date >= period.startDate && tx.date <= period.endDate;
+}
+
+export function isBudgetInPeriod(budget: Budget, period: Period | null): boolean {
+  if (!period) return true;
+  if (!budget.periodId || budget.periodId === 'all') return true;
+  return budget.periodId === period.id;
+}
+
+export function doesExpenseMatchBudget(tx: Transaction, budget: Budget): boolean {
+  if (tx.type !== 'expense') return false;
+  if (tx.budgetId) {
+    return tx.budgetId === budget.id;
+  }
+  if (budget.categoryId === 'global') return true;
+  if (tx.categoryId === budget.categoryId) return true;
+  const labelLower = budget.categoryName.toLowerCase();
+  return tx.tags.some((t) => t.toLowerCase() === labelLower);
+}
+
+export function computeBudgetBalances(
+  budgets: Budget[],
+  periodTransactions: Transaction[]
+): BudgetBalanceSummary[] {
+  const expenses = periodTransactions
+    .filter((t) => t.type === 'expense')
+    .sort((a, b) => a.date.localeCompare(b.date));
+
+  return budgets.map((budget) => {
+    const matched = expenses.filter((tx) => doesExpenseMatchBudget(tx, budget));
+    let running = budget.limitAmount;
+    const entries: BudgetLedgerEntry[] = matched.map((tx) => {
+      const before = running;
+      const after = Number((running - tx.amount).toFixed(2));
+      running = after;
+      return {
+        transaction: tx,
+        balanceBefore: before,
+        deducted: tx.amount,
+        balanceAfter: after,
+      };
+    });
+    const totalSpent = Number(matched.reduce((s, tx) => s + tx.amount, 0).toFixed(2));
+    const remainingAmount = Number((budget.limitAmount - totalSpent).toFixed(2));
+    const percentUsed = budget.limitAmount > 0 ? (totalSpent / budget.limitAmount) * 100 : 0;
+    const status: BudgetBalanceSummary['status'] =
+      percentUsed >= 100
+        ? 'Excedido'
+        : percentUsed >= budget.alertThreshold
+        ? 'Cerca del límite'
+        : 'Dentro de límite';
+
+    return {
+      budget,
+      initialAmount: budget.limitAmount,
+      totalSpent,
+      remainingAmount,
+      percentUsed,
+      status,
+      entries,
+    };
+  });
+}
+
 export function formatDisplayDate(dateStr: string): string {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) return dateStr;
   const [y, m, d] = dateStr.split('-');
@@ -254,8 +378,12 @@ export function formatDisplayDate(dateStr: string): string {
   return `${d} ${months[monthIdx]} ${y}`;
 }
 
+export function formatPeriodRange(startDate: string, endDate: string): string {
+  return `${formatDisplayDate(startDate)} — ${formatDisplayDate(endDate)}`;
+}
+
 export function formatMonthLabel(monthStr: string): string {
-  if (monthStr === 'monthly') return 'Todos los meses';
+  if (monthStr === 'monthly') return 'Recurrente';
   if (!/^\d{4}-\d{2}$/.test(monthStr)) return monthStr;
   const [y, m] = monthStr.split('-');
   const months = [
