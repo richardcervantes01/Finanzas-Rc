@@ -344,8 +344,16 @@ async function apiRequest<T>(url: string, options: RequestInit = {}): Promise<T>
 
 async function isServerBackendAvailable(): Promise<boolean> {
   if (backendAvailable !== null) return backendAvailable;
+  if (typeof window !== 'undefined' && window.location.hostname.endsWith('.github.io')) {
+    backendAvailable = false;
+    return false;
+  }
+  const controller = typeof AbortController !== 'undefined' ? new AbortController() : null;
+  const timer = controller ? setTimeout(() => controller.abort(), 3500) : null;
   try {
-    const res = await fetch('/api/auth/status');
+    const res = await fetch('/api/auth/status', {
+      signal: controller?.signal,
+    });
     const ct = res.headers.get('content-type') || '';
     if (res.ok && ct.includes('application/json')) {
       backendAvailable = true;
@@ -353,6 +361,8 @@ async function isServerBackendAvailable(): Promise<boolean> {
     }
   } catch {
     // Static host (e.g. GitHub Pages)
+  } finally {
+    if (timer) clearTimeout(timer);
   }
   backendAvailable = false;
   return false;

@@ -2,7 +2,7 @@ name: Deploy Caudal to GitHub Pages
 
 on:
   push:
-    branches: ['main']
+    branches: ['main', 'master']
   workflow_dispatch:
 
 permissions:
@@ -24,12 +24,16 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+      - name: Setup Pages
+        uses: actions/configure-pages@v5
       - name: Install dependencies
-        run: npm install
+        run: npm install --legacy-peer-deps
       - name: Build static bundle
         run: npm run build
-      - name: Add .nojekyll
-        run: touch dist/.nojekyll
+      - name: Add .nojekyll and SPA 404 fallback
+        run: |
+          touch dist/.nojekyll
+          cp dist/index.html dist/404.html
       - name: Upload Pages artifact
         uses: actions/upload-pages-artifact@v3
         with:

@@ -31,6 +31,17 @@ function renderBootFallback(message: string) {
   rootEl.appendChild(wrapper);
 }
 
+if (typeof window !== 'undefined') {
+  window.addEventListener('error', (event) => {
+    const rootEl = document.getElementById('root');
+    if (rootEl && rootEl.childElementCount === 0) {
+      renderBootFallback(
+        event.message || 'Ocurrió un problema inesperado al cargar la aplicación.'
+      );
+    }
+  });
+}
+
 try {
   const rootEl = document.getElementById('root');
   if (!rootEl) {
