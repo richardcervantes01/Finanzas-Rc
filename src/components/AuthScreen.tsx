@@ -27,13 +27,15 @@ import {
   registerLocalAccount,
 } from '../lib/localApi';
 
+import authEditorialImg from '../assets/images/auth_finance_editorial_1795884677150.jpg';
+
 interface AuthScreenProps {
   unverifiedUser?: User | null;
   onVerifiedRefresh?: () => Promise<void>;
   onLocalAuthSuccess: (user: LocalUser, initialWorkspace?: LocalWorkspaceData) => void;
 }
 
-const AUTH_IMAGE_PATH = '/src/assets/images/auth_finance_editorial_1795884677150.jpg';
+const AUTH_IMAGE_PATH = authEditorialImg;
 
 export function AuthScreen({
   unverifiedUser,

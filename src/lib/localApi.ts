@@ -9,10 +9,19 @@ import type {
   TransactionType,
   UserProfile,
 } from '../types/finance';
+import {
+  LIMITS,
+  generateDocId,
+  getCurrentMonthISO,
+  getTodayISO,
+  sanitizeId,
+} from '../types/finance';
 import type { BudgetInput, TransactionInput } from './financeService';
 
-// Token held strictly in JS memory (never stored in localStorage/sessionStorage)
+// Session token & active user held strictly in JS memory (never in localStorage/sessionStorage)
 let inMemoryToken: string | null = null;
+let backendAvailable: boolean | null = null;
+let staticActiveUid: string | null = null;
 
 export function setLocalAuthToken(token: string | null) {
   inMemoryToken = token;
@@ -26,6 +35,7 @@ export interface LocalAuthStatus {
   adminUsername: string;
   adminClaimed: boolean;
   envConfigured: boolean;
+  storageMode: 'server' | 'browser';
 }
 
 export interface LocalUser extends UserProfile {
@@ -41,10 +51,171 @@ export interface LocalWorkspaceData {
   categories: CategoryItem[];
 }
 
-async function apiRequest<T>(
-  url: string,
-  options: RequestInit = {}
-): Promise<T> {
+// --- Static-Hosting Fallback (GitHub Pages) using IndexedDB + Web Crypto PBKDF2 ---
+interface StoredLocalAccount {
+  uid: string;
+  username: string;
+  displayName: string;
+  email: string;
+  passwordHashHex: string;
+  saltHex: string;
+  isAdmin: boolean;
+  currency: CurrencyCode;
+  monthlyIncomeGoal: number;
+  transactions: Transaction[];
+  budgets: Budget[];
+  tags: TagItem[];
+  categories: CategoryItem[];
+}
+
+const IDB_NAME = 'caudal_private_vault_v1';
+const IDB_STORE = 'accounts';
+const STATIC_ADMIN_UID = 'local_admin';
+const STATIC_ADMIN_USERNAME = 'admin';
+
+function openVaultDb(): Promise<IDBDatabase> {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(IDB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(IDB_STORE)) {
+        db.createObjectStore(IDB_STORE, { keyPath: 'uid' });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error('No se pudo abrir el almacenamiento local.'));
+  });
+}
+
+async function idbGetAllAccounts(): Promise<StoredLocalAccount[]> {
+  const db = await openVaultDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(IDB_STORE, 'readonly');
+    const req = tx.objectStore(IDB_STORE).getAll();
+    req.onsuccess = () => resolve((req.result as StoredLocalAccount[]) || []);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function idbGetAccount(uid: string): Promise<StoredLocalAccount | null> {
+  const db = await openVaultDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(IDB_STORE, 'readonly');
+    const req = tx.objectStore(IDB_STORE).get(uid);
+    req.onsuccess = () => resolve((req.result as StoredLocalAccount) || null);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+async function idbPutAccount(account: StoredLocalAccount): Promise<void> {
+  const db = await openVaultDb();
+  return new Promise((resolve, reject) => {
+    const tx = db.transaction(IDB_STORE, 'readwrite');
+    tx.objectStore(IDB_STORE).put(account);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+function bytesToHex(bytes: Uint8Array): string {
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, '0'))
+    .join('');
+}
+
+function hexToBytes(hex: string): Uint8Array {
+  const out = new Uint8Array(hex.length / 2);
+  for (let i = 0; i < out.length; i++) {
+    out[i] = parseInt(hex.slice(i * 2, i * 2 + 2), 16);
+  }
+  return out;
+}
+
+async function hashPasswordBrowser(
+  password: string,
+  saltHex?: string
+): Promise<{ hashHex: string; saltHex: string }> {
+  const saltBytes = saltHex
+    ? hexToBytes(saltHex)
+    : crypto.getRandomValues(new Uint8Array(16));
+  const usedSaltHex = saltHex || bytesToHex(saltBytes);
+  const enc = new TextEncoder();
+  const keyMaterial = await crypto.subtle.importKey(
+    'raw',
+    enc.encode(password),
+    { name: 'PBKDF2' },
+    false,
+    ['deriveBits']
+  );
+  const derived = await crypto.subtle.deriveBits(
+    {
+      name: 'PBKDF2',
+      salt: saltBytes.buffer as ArrayBuffer,
+      iterations: 100000,
+      hash: 'SHA-256',
+    },
+    keyMaterial,
+    256
+  );
+  return { hashHex: bytesToHex(new Uint8Array(derived)), saltHex: usedSaltHex };
+}
+
+function constantTimeHexEqual(a: string, b: string): boolean {
+  if (a.length !== b.length) return false;
+  let diff = 0;
+  for (let i = 0; i < a.length; i++) {
+    diff |= a.charCodeAt(i) ^ b.charCodeAt(i);
+  }
+  return diff === 0;
+}
+
+function accountToWorkspace(acc: StoredLocalAccount): LocalWorkspaceData {
+  const profile: LocalUser = {
+    uid: acc.uid,
+    username: acc.username,
+    displayName: acc.displayName,
+    email: acc.email,
+    currency: acc.currency,
+    monthlyIncomeGoal: acc.monthlyIncomeGoal,
+    isAdmin: acc.isAdmin,
+  };
+  const sortedTxs = [...acc.transactions].sort((a, b) => b.date.localeCompare(a.date));
+  return {
+    profile,
+    transactions: sortedTxs,
+    budgets: [...acc.budgets],
+    tags: [...acc.tags].sort((a, b) => a.name.localeCompare(b.name, 'es')),
+    categories: [...acc.categories].sort((a, b) => a.name.localeCompare(b.name, 'es')),
+  };
+}
+
+async function requireStaticAccount(): Promise<StoredLocalAccount> {
+  if (!staticActiveUid) {
+    throw new Error('Sesión no iniciada.');
+  }
+  const acc = await idbGetAccount(staticActiveUid);
+  if (!acc) {
+    throw new Error('Cuenta no encontrada en este navegador.');
+  }
+  return acc;
+}
+
+function sanitizeTagsClient(tags: string[]): string[] {
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const raw of tags) {
+    const clean = raw.trim().replace(/^#+/, '').slice(0, LIMITS.TAG_NAME_MAX);
+    if (clean && !seen.has(clean.toLowerCase())) {
+      seen.add(clean.toLowerCase());
+      out.push(clean);
+    }
+    if (out.length >= LIMITS.TAGS_MAX_COUNT) break;
+  }
+  return out;
+}
+
+// --- Express Server API Request Helper ---
+async function apiRequest<T>(url: string, options: RequestInit = {}): Promise<T> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
     ...((options.headers as Record<string, string>) || {}),
@@ -54,6 +225,17 @@ async function apiRequest<T>(
   }
 
   const res = await fetch(url, { ...options, headers });
+  const contentType = res.headers.get('content-type') || '';
+  if (!contentType.includes('application/json')) {
+    const err = new Error('Servidor API no disponible en alojamiento estático.') as Error & {
+      status?: number;
+      isStaticHost?: boolean;
+    };
+    err.status = res.status;
+    err.isStaticHost = true;
+    throw err;
+  }
+
   const data = await res.json().catch(() => ({}));
   if (!res.ok) {
     const err = new Error(data.error || 'Error de comunicación con el servidor.') as Error & {
@@ -67,23 +249,87 @@ async function apiRequest<T>(
   return data as T;
 }
 
+async function isServerBackendAvailable(): Promise<boolean> {
+  if (backendAvailable !== null) return backendAvailable;
+  try {
+    const res = await fetch('/api/auth/status');
+    const ct = res.headers.get('content-type') || '';
+    if (res.ok && ct.includes('application/json')) {
+      backendAvailable = true;
+      return true;
+    }
+  } catch {
+    // No backend available (static hosting like GitHub Pages)
+  }
+  backendAvailable = false;
+  return false;
+}
+
+// --- Public Auth & Workspace Operations ---
 export async function fetchAuthStatus(): Promise<LocalAuthStatus> {
-  return apiRequest<LocalAuthStatus>('/api/auth/status');
+  if (await isServerBackendAvailable()) {
+    const data = await apiRequest<{
+      adminUsername: string;
+      adminClaimed: boolean;
+      envConfigured: boolean;
+    }>('/api/auth/status');
+    return { ...data, storageMode: 'server' };
+  }
+
+  const admin = await idbGetAccount(STATIC_ADMIN_UID);
+  return {
+    adminUsername: STATIC_ADMIN_USERNAME,
+    adminClaimed: Boolean(admin),
+    envConfigured: false,
+    storageMode: 'browser',
+  };
 }
 
 export async function claimAdminAccount(
   password: string,
   displayName?: string
 ): Promise<{ token: string; user: LocalUser; workspace?: LocalWorkspaceData }> {
-  const res = await apiRequest<{ token: string; user: LocalUser; workspace?: LocalWorkspaceData }>(
-    '/api/auth/claim-admin',
-    {
+  if (await isServerBackendAvailable()) {
+    const res = await apiRequest<{
+      token: string;
+      user: LocalUser;
+      workspace?: LocalWorkspaceData;
+    }>('/api/auth/claim-admin', {
       method: 'POST',
       body: JSON.stringify({ password, displayName }),
-    }
-  );
-  setLocalAuthToken(res.token);
-  return res;
+    });
+    setLocalAuthToken(res.token);
+    return res;
+  }
+
+  if (password.length < 4 || password.length > 128) {
+    throw new Error('La contraseña debe tener entre 4 y 128 caracteres.');
+  }
+  const existing = await idbGetAccount(STATIC_ADMIN_UID);
+  if (existing) {
+    throw new Error('El usuario administrador ya fue activado. Inicia sesión con tu contraseña.');
+  }
+
+  const { hashHex, saltHex } = await hashPasswordBrowser(password);
+  const account: StoredLocalAccount = {
+    uid: STATIC_ADMIN_UID,
+    username: STATIC_ADMIN_USERNAME,
+    displayName: (displayName || '').trim().slice(0, LIMITS.DISPLAY_NAME_MAX) || 'Administrador',
+    email: 'admin@caudal.local',
+    passwordHashHex: hashHex,
+    saltHex,
+    isAdmin: true,
+    currency: 'PEN',
+    monthlyIncomeGoal: 0,
+    transactions: [],
+    budgets: [],
+    tags: [],
+    categories: [],
+  };
+  await idbPutAccount(account);
+  staticActiveUid = account.uid;
+  const workspace = accountToWorkspace(account);
+  return { token: 'browser_session', user: workspace.profile, workspace };
 }
 
 export async function registerLocalAccount(input: {
@@ -91,54 +337,144 @@ export async function registerLocalAccount(input: {
   password: string;
   displayName: string;
 }): Promise<{ token: string; user: LocalUser; workspace?: LocalWorkspaceData }> {
-  const res = await apiRequest<{ token: string; user: LocalUser; workspace?: LocalWorkspaceData }>(
-    '/api/auth/register',
-    {
+  if (await isServerBackendAvailable()) {
+    const res = await apiRequest<{
+      token: string;
+      user: LocalUser;
+      workspace?: LocalWorkspaceData;
+    }>('/api/auth/register', {
       method: 'POST',
       body: JSON.stringify(input),
-    }
-  );
-  setLocalAuthToken(res.token);
-  return res;
+    });
+    setLocalAuthToken(res.token);
+    return res;
+  }
+
+  const username = input.username.trim().toLowerCase();
+  if (!/^[a-z0-9._@-]{3,40}$/.test(username)) {
+    throw new Error(
+      'El usuario debe tener entre 3 y 40 caracteres (letras, números, punto, guion o @).'
+    );
+  }
+  if (username === STATIC_ADMIN_USERNAME) {
+    throw new Error('El usuario «admin» está reservado para el administrador.');
+  }
+  if (input.password.length < 4 || input.password.length > 128) {
+    throw new Error('La contraseña debe tener entre 4 y 128 caracteres.');
+  }
+
+  const all = await idbGetAllAccounts();
+  if (all.some((a) => a.username === username)) {
+    throw new Error('Este nombre de usuario ya está registrado en este navegador.');
+  }
+
+  const { hashHex, saltHex } = await hashPasswordBrowser(input.password);
+  const account: StoredLocalAccount = {
+    uid: generateDocId('usr'),
+    username,
+    displayName: input.displayName.trim().slice(0, LIMITS.DISPLAY_NAME_MAX) || username,
+    email: username.includes('@') ? username : `${username}@caudal.local`,
+    passwordHashHex: hashHex,
+    saltHex,
+    isAdmin: false,
+    currency: 'PEN',
+    monthlyIncomeGoal: 0,
+    transactions: [],
+    budgets: [],
+    tags: [],
+    categories: [],
+  };
+  await idbPutAccount(account);
+  staticActiveUid = account.uid;
+  const workspace = accountToWorkspace(account);
+  return { token: 'browser_session', user: workspace.profile, workspace };
 }
 
 export async function loginLocalAccount(
   username: string,
   password: string
 ): Promise<{ token: string; user: LocalUser; workspace?: LocalWorkspaceData }> {
-  const res = await apiRequest<{ token: string; user: LocalUser; workspace?: LocalWorkspaceData }>(
-    '/api/auth/login',
-    {
+  if (await isServerBackendAvailable()) {
+    const res = await apiRequest<{
+      token: string;
+      user: LocalUser;
+      workspace?: LocalWorkspaceData;
+    }>('/api/auth/login', {
       method: 'POST',
       body: JSON.stringify({ username, password }),
+    });
+    setLocalAuthToken(res.token);
+    return res;
+  }
+
+  const cleanUser = username.trim().toLowerCase();
+  const all = await idbGetAllAccounts();
+  const found = all.find((a) => a.username === cleanUser || a.email === cleanUser);
+  if (!found) {
+    if (cleanUser === STATIC_ADMIN_USERNAME) {
+      const err = new Error(
+        'El usuario «admin» aún no tiene contraseña configurada en este navegador. Actívalo primero en la pestaña «Activar admin».'
+      ) as Error & { code?: string };
+      err.code = 'ADMIN_NOT_CLAIMED';
+      throw err;
     }
-  );
-  setLocalAuthToken(res.token);
-  return res;
+    throw new Error('Usuario o contraseña incorrectos.');
+  }
+
+  const { hashHex } = await hashPasswordBrowser(password, found.saltHex);
+  if (!constantTimeHexEqual(hashHex, found.passwordHashHex)) {
+    throw new Error('Usuario o contraseña incorrectos.');
+  }
+
+  staticActiveUid = found.uid;
+  const workspace = accountToWorkspace(found);
+  return { token: 'browser_session', user: workspace.profile, workspace };
 }
 
 export async function logoutLocalAccount(): Promise<void> {
-  try {
-    if (inMemoryToken) {
+  if (backendAvailable && inMemoryToken) {
+    try {
       await apiRequest('/api/auth/logout', { method: 'POST' });
+    } catch {
+      // Ignore logout network error
     }
-  } finally {
-    setLocalAuthToken(null);
   }
+  setLocalAuthToken(null);
+  staticActiveUid = null;
 }
 
 export async function changeLocalPassword(
   currentPassword: string,
   newPassword: string
 ): Promise<void> {
-  await apiRequest('/api/auth/change-password', {
-    method: 'POST',
-    body: JSON.stringify({ currentPassword, newPassword }),
-  });
+  if (await isServerBackendAvailable()) {
+    await apiRequest('/api/auth/change-password', {
+      method: 'POST',
+      body: JSON.stringify({ currentPassword, newPassword }),
+    });
+    return;
+  }
+
+  if (newPassword.length < 4 || newPassword.length > 128) {
+    throw new Error('La nueva contraseña debe tener entre 4 y 128 caracteres.');
+  }
+  const acc = await requireStaticAccount();
+  const { hashHex } = await hashPasswordBrowser(currentPassword, acc.saltHex);
+  if (!constantTimeHexEqual(hashHex, acc.passwordHashHex)) {
+    throw new Error('La contraseña actual no es correcta.');
+  }
+  const next = await hashPasswordBrowser(newPassword);
+  acc.passwordHashHex = next.hashHex;
+  acc.saltHex = next.saltHex;
+  await idbPutAccount(acc);
 }
 
 export async function fetchLocalWorkspaceData(): Promise<LocalWorkspaceData> {
-  return apiRequest<LocalWorkspaceData>('/api/data');
+  if (await isServerBackendAvailable()) {
+    return apiRequest<LocalWorkspaceData>('/api/data');
+  }
+  const acc = await requireStaticAccount();
+  return accountToWorkspace(acc);
 }
 
 export async function updateLocalProfile(updates: {
@@ -146,68 +482,173 @@ export async function updateLocalProfile(updates: {
   currency: CurrencyCode;
   monthlyIncomeGoal: number;
 }): Promise<LocalUser> {
-  const res = await apiRequest<{ profile: LocalUser }>('/api/profile', {
-    method: 'PUT',
-    body: JSON.stringify(updates),
-  });
-  return res.profile;
+  if (await isServerBackendAvailable()) {
+    const res = await apiRequest<{ profile: LocalUser }>('/api/profile', {
+      method: 'PUT',
+      body: JSON.stringify(updates),
+    });
+    return res.profile;
+  }
+  const acc = await requireStaticAccount();
+  acc.displayName = updates.displayName.trim().slice(0, LIMITS.DISPLAY_NAME_MAX) || acc.displayName;
+  acc.currency = updates.currency;
+  acc.monthlyIncomeGoal = Math.max(0, Number(updates.monthlyIncomeGoal) || 0);
+  await idbPutAccount(acc);
+  return accountToWorkspace(acc).profile;
 }
 
 export async function createLocalTransaction(input: TransactionInput): Promise<Transaction> {
-  const res = await apiRequest<{ transaction: Transaction }>('/api/transactions', {
-    method: 'POST',
-    body: JSON.stringify(input),
-  });
-  return res.transaction;
+  if (await isServerBackendAvailable()) {
+    const res = await apiRequest<{ transaction: Transaction }>('/api/transactions', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    return res.transaction;
+  }
+  const acc = await requireStaticAccount();
+  const tx: Transaction = {
+    id: generateDocId('tx'),
+    userId: acc.uid,
+    type: input.type,
+    date: /^\d{4}-\d{2}-\d{2}$/.test(input.date) ? input.date : getTodayISO(),
+    amount: Number(Math.max(0.01, input.amount).toFixed(2)),
+    concept: input.concept.trim().slice(0, LIMITS.CONCEPT_MAX) || 'Movimiento',
+    categoryId: sanitizeId(input.categoryId),
+    categoryName: input.categoryName.trim().slice(0, LIMITS.CATEGORY_NAME_MAX) || 'Otros',
+    paymentMethod: input.paymentMethod,
+    tags: sanitizeTagsClient(input.tags),
+    notes: input.notes.trim().slice(0, LIMITS.NOTES_MAX),
+    referenceCode: input.referenceCode.trim().slice(0, LIMITS.REFERENCE_MAX),
+    status: input.status,
+    isRecurring: Boolean(input.isRecurring),
+  };
+  acc.transactions = [tx, ...acc.transactions];
+  await idbPutAccount(acc);
+  return tx;
 }
 
 export async function updateLocalTransaction(
   id: string,
   input: TransactionInput
 ): Promise<Transaction> {
-  const res = await apiRequest<{ transaction: Transaction }>(`/api/transactions/${encodeURIComponent(id)}`, {
-    method: 'PUT',
-    body: JSON.stringify(input),
-  });
-  return res.transaction;
+  if (await isServerBackendAvailable()) {
+    const res = await apiRequest<{ transaction: Transaction }>(
+      `/api/transactions/${encodeURIComponent(id)}`,
+      {
+        method: 'PUT',
+        body: JSON.stringify(input),
+      }
+    );
+    return res.transaction;
+  }
+  const acc = await requireStaticAccount();
+  const updated: Transaction = {
+    id,
+    userId: acc.uid,
+    type: input.type,
+    date: /^\d{4}-\d{2}-\d{2}$/.test(input.date) ? input.date : getTodayISO(),
+    amount: Number(Math.max(0.01, input.amount).toFixed(2)),
+    concept: input.concept.trim().slice(0, LIMITS.CONCEPT_MAX) || 'Movimiento',
+    categoryId: sanitizeId(input.categoryId),
+    categoryName: input.categoryName.trim().slice(0, LIMITS.CATEGORY_NAME_MAX) || 'Otros',
+    paymentMethod: input.paymentMethod,
+    tags: sanitizeTagsClient(input.tags),
+    notes: input.notes.trim().slice(0, LIMITS.NOTES_MAX),
+    referenceCode: input.referenceCode.trim().slice(0, LIMITS.REFERENCE_MAX),
+    status: input.status,
+    isRecurring: Boolean(input.isRecurring),
+  };
+  acc.transactions = acc.transactions.map((t) => (t.id === id ? updated : t));
+  await idbPutAccount(acc);
+  return updated;
 }
 
 export async function toggleLocalTransactionStatus(
   id: string,
   status: TransactionStatus
 ): Promise<void> {
-  await apiRequest(`/api/transactions/${encodeURIComponent(id)}/status`, {
-    method: 'PATCH',
-    body: JSON.stringify({ status }),
-  });
+  if (await isServerBackendAvailable()) {
+    await apiRequest(`/api/transactions/${encodeURIComponent(id)}/status`, {
+      method: 'PATCH',
+      body: JSON.stringify({ status }),
+    });
+    return;
+  }
+  const acc = await requireStaticAccount();
+  acc.transactions = acc.transactions.map((t) => (t.id === id ? { ...t, status } : t));
+  await idbPutAccount(acc);
 }
 
 export async function deleteLocalTransaction(id: string): Promise<void> {
-  await apiRequest(`/api/transactions/${encodeURIComponent(id)}`, {
-    method: 'DELETE',
-  });
+  if (await isServerBackendAvailable()) {
+    await apiRequest(`/api/transactions/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+    return;
+  }
+  const acc = await requireStaticAccount();
+  acc.transactions = acc.transactions.filter((t) => t.id !== id);
+  await idbPutAccount(acc);
 }
 
 export async function createLocalBudget(input: BudgetInput): Promise<Budget> {
-  const res = await apiRequest<{ budget: Budget }>('/api/budgets', {
-    method: 'POST',
-    body: JSON.stringify(input),
-  });
-  return res.budget;
+  if (await isServerBackendAvailable()) {
+    const res = await apiRequest<{ budget: Budget }>('/api/budgets', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    return res.budget;
+  }
+  const acc = await requireStaticAccount();
+  const budget: Budget = {
+    id: generateDocId('bgt'),
+    userId: acc.uid,
+    categoryId: sanitizeId(input.categoryId),
+    categoryName: input.categoryName.trim().slice(0, LIMITS.CATEGORY_NAME_MAX),
+    month: input.month,
+    limitAmount: Number(Math.max(1, input.limitAmount).toFixed(2)),
+    alertThreshold: Math.max(10, Math.min(100, Math.round(input.alertThreshold || 80))),
+    notes: input.notes.trim().slice(0, LIMITS.BUDGET_NOTES_MAX),
+  };
+  acc.budgets = [budget, ...acc.budgets];
+  await idbPutAccount(acc);
+  return budget;
 }
 
 export async function updateLocalBudget(id: string, input: BudgetInput): Promise<Budget> {
-  const res = await apiRequest<{ budget: Budget }>(`/api/budgets/${encodeURIComponent(id)}`, {
-    method: 'PUT',
-    body: JSON.stringify(input),
-  });
-  return res.budget;
+  if (await isServerBackendAvailable()) {
+    const res = await apiRequest<{ budget: Budget }>(`/api/budgets/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
+    return res.budget;
+  }
+  const acc = await requireStaticAccount();
+  const updated: Budget = {
+    id,
+    userId: acc.uid,
+    categoryId: sanitizeId(input.categoryId),
+    categoryName: input.categoryName.trim().slice(0, LIMITS.CATEGORY_NAME_MAX),
+    month: input.month,
+    limitAmount: Number(Math.max(1, input.limitAmount).toFixed(2)),
+    alertThreshold: Math.max(10, Math.min(100, Math.round(input.alertThreshold || 80))),
+    notes: input.notes.trim().slice(0, LIMITS.BUDGET_NOTES_MAX),
+  };
+  acc.budgets = acc.budgets.map((b) => (b.id === id ? updated : b));
+  await idbPutAccount(acc);
+  return updated;
 }
 
 export async function deleteLocalBudget(id: string): Promise<void> {
-  await apiRequest(`/api/budgets/${encodeURIComponent(id)}`, {
-    method: 'DELETE',
-  });
+  if (await isServerBackendAvailable()) {
+    await apiRequest(`/api/budgets/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+    return;
+  }
+  const acc = await requireStaticAccount();
+  acc.budgets = acc.budgets.filter((b) => b.id !== id);
+  await idbPutAccount(acc);
 }
 
 export async function createLocalTag(input: {
@@ -215,28 +656,60 @@ export async function createLocalTag(input: {
   color: AccentColor;
   description: string;
 }): Promise<TagItem> {
-  const res = await apiRequest<{ tag: TagItem }>('/api/tags', {
-    method: 'POST',
-    body: JSON.stringify(input),
-  });
-  return res.tag;
+  if (await isServerBackendAvailable()) {
+    const res = await apiRequest<{ tag: TagItem }>('/api/tags', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    return res.tag;
+  }
+  const acc = await requireStaticAccount();
+  const tag: TagItem = {
+    id: generateDocId('tag'),
+    userId: acc.uid,
+    name: input.name.trim().replace(/^#+/, '').slice(0, LIMITS.TAG_NAME_MAX),
+    color: input.color,
+    description: input.description.trim().slice(0, LIMITS.TAG_DESC_MAX),
+  };
+  acc.tags = [...acc.tags, tag];
+  await idbPutAccount(acc);
+  return tag;
 }
 
 export async function updateLocalTag(
   id: string,
   input: { name: string; color: AccentColor; description: string }
 ): Promise<TagItem> {
-  const res = await apiRequest<{ tag: TagItem }>(`/api/tags/${encodeURIComponent(id)}`, {
-    method: 'PUT',
-    body: JSON.stringify(input),
-  });
-  return res.tag;
+  if (await isServerBackendAvailable()) {
+    const res = await apiRequest<{ tag: TagItem }>(`/api/tags/${encodeURIComponent(id)}`, {
+      method: 'PUT',
+      body: JSON.stringify(input),
+    });
+    return res.tag;
+  }
+  const acc = await requireStaticAccount();
+  const updated: TagItem = {
+    id,
+    userId: acc.uid,
+    name: input.name.trim().replace(/^#+/, '').slice(0, LIMITS.TAG_NAME_MAX),
+    color: input.color,
+    description: input.description.trim().slice(0, LIMITS.TAG_DESC_MAX),
+  };
+  acc.tags = acc.tags.map((t) => (t.id === id ? updated : t));
+  await idbPutAccount(acc);
+  return updated;
 }
 
 export async function deleteLocalTag(id: string): Promise<void> {
-  await apiRequest(`/api/tags/${encodeURIComponent(id)}`, {
-    method: 'DELETE',
-  });
+  if (await isServerBackendAvailable()) {
+    await apiRequest(`/api/tags/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+    return;
+  }
+  const acc = await requireStaticAccount();
+  acc.tags = acc.tags.filter((t) => t.id !== id);
+  await idbPutAccount(acc);
 }
 
 export async function createLocalCategory(input: {
@@ -244,19 +717,244 @@ export async function createLocalCategory(input: {
   type: TransactionType;
   color: AccentColor;
 }): Promise<CategoryItem> {
-  const res = await apiRequest<{ category: CategoryItem }>('/api/categories', {
-    method: 'POST',
-    body: JSON.stringify(input),
-  });
-  return res.category;
+  if (await isServerBackendAvailable()) {
+    const res = await apiRequest<{ category: CategoryItem }>('/api/categories', {
+      method: 'POST',
+      body: JSON.stringify(input),
+    });
+    return res.category;
+  }
+  const acc = await requireStaticAccount();
+  const cat: CategoryItem = {
+    id: generateDocId('cat'),
+    userId: acc.uid,
+    name: input.name.trim().slice(0, 48),
+    type: input.type,
+    color: input.color,
+  };
+  acc.categories = [...acc.categories, cat];
+  await idbPutAccount(acc);
+  return cat;
 }
 
 export async function deleteLocalCategory(id: string): Promise<void> {
-  await apiRequest(`/api/categories/${encodeURIComponent(id)}`, {
-    method: 'DELETE',
-  });
+  if (await isServerBackendAvailable()) {
+    await apiRequest(`/api/categories/${encodeURIComponent(id)}`, {
+      method: 'DELETE',
+    });
+    return;
+  }
+  const acc = await requireStaticAccount();
+  acc.categories = acc.categories.filter((c) => c.id !== id);
+  await idbPutAccount(acc);
 }
 
 export async function seedLocalSampleData(): Promise<void> {
-  await apiRequest('/api/seed-sample', { method: 'POST' });
+  if (await isServerBackendAvailable()) {
+    await apiRequest('/api/seed-sample', { method: 'POST' });
+    return;
+  }
+  const acc = await requireStaticAccount();
+  const month = getCurrentMonthISO();
+  const makeDate = (day: number) => `${month}-${String(Math.min(day, 28)).padStart(2, '0')}`;
+
+  const sampleTxs: Transaction[] = [
+    {
+      id: generateDocId('tx'),
+      userId: acc.uid,
+      type: 'income',
+      date: makeDate(1),
+      amount: 4800,
+      concept: 'Sueldo mensual empresa',
+      categoryId: 'cat_salario',
+      categoryName: 'Salario / Sueldo',
+      paymentMethod: 'sip',
+      tags: ['Fijo', 'Trabajo'],
+      notes: 'Abono mensual por transferencia interbancaria.',
+      referenceCode: 'SIP-20261101',
+      status: 'confirmed',
+      isRecurring: true,
+    },
+    {
+      id: generateDocId('tx'),
+      userId: acc.uid,
+      type: 'expense',
+      date: makeDate(2),
+      amount: 1450,
+      concept: 'Alquiler departamento',
+      categoryId: 'cat_vivienda',
+      categoryName: 'Vivienda y Alquiler',
+      paymentMethod: 'sip',
+      tags: ['Fijo', 'Recurrente'],
+      notes: 'Pago del periodo mensual. Comprobante guardado.',
+      referenceCode: 'OP-884120',
+      status: 'confirmed',
+      isRecurring: true,
+    },
+    {
+      id: generateDocId('tx'),
+      userId: acc.uid,
+      type: 'expense',
+      date: makeDate(4),
+      amount: 248.5,
+      concept: 'Supermercado Wong',
+      categoryId: 'cat_alimentacion',
+      categoryName: 'Alimentación',
+      paymentMethod: 'tarjeta_debito',
+      tags: ['Necesario', 'Familia'],
+      notes: 'Compras de despensa semanal y frutas.',
+      referenceCode: 'POS-49201',
+      status: 'confirmed',
+      isRecurring: false,
+    },
+    {
+      id: generateDocId('tx'),
+      userId: acc.uid,
+      type: 'expense',
+      date: makeDate(7),
+      amount: 149.9,
+      concept: 'Internet fibra y telefonía',
+      categoryId: 'cat_servicios',
+      categoryName: 'Servicios (Luz, Agua, Internet)',
+      paymentMethod: 'yape',
+      tags: ['Fijo', 'Recurrente'],
+      notes: 'Pago de servicio mensual sin comisión.',
+      referenceCode: 'YAPE-77319',
+      status: 'confirmed',
+      isRecurring: true,
+    },
+    {
+      id: generateDocId('tx'),
+      userId: acc.uid,
+      type: 'income',
+      date: makeDate(10),
+      amount: 950,
+      concept: 'Consultoría diseño de reporte',
+      categoryId: 'cat_freelance',
+      categoryName: 'Honorarios / Freelance',
+      paymentMethod: 'plin',
+      tags: ['Trabajo', 'Variable'],
+      notes: 'Recibo por honorarios emitido. Pago completado vía Plin.',
+      referenceCode: 'PLIN-30192',
+      status: 'confirmed',
+      isRecurring: false,
+    },
+    {
+      id: generateDocId('tx'),
+      userId: acc.uid,
+      type: 'expense',
+      date: makeDate(12),
+      amount: 86,
+      concept: 'Almuerzo con equipo',
+      categoryId: 'cat_alimentacion',
+      categoryName: 'Alimentación',
+      paymentMethod: 'yape',
+      tags: ['Variable', 'Compartido'],
+      notes: 'Gasto compartido entre 2 personas.',
+      referenceCode: 'YAPE-91204',
+      status: 'confirmed',
+      isRecurring: false,
+    },
+    {
+      id: generateDocId('tx'),
+      userId: acc.uid,
+      type: 'expense',
+      date: makeDate(15),
+      amount: 120,
+      concept: 'Movilidad y combustible',
+      categoryId: 'cat_transporte',
+      categoryName: 'Transporte y Movilidad',
+      paymentMethod: 'efectivo',
+      tags: ['Variable'],
+      notes: 'Recarga y pasajes de la quincena.',
+      referenceCode: '',
+      status: 'confirmed',
+      isRecurring: false,
+    },
+    {
+      id: generateDocId('tx'),
+      userId: acc.uid,
+      type: 'expense',
+      date: makeDate(19),
+      amount: 310,
+      concept: 'Curso de finanzas y libros',
+      categoryId: 'cat_educacion',
+      categoryName: 'Educación y Cursos',
+      paymentMethod: 'tarjeta_credito',
+      tags: ['Ahorro', 'Trabajo'],
+      notes: 'Cuota 1/3 sin intereses con tarjeta de crédito.',
+      referenceCode: 'TC-55102',
+      status: 'confirmed',
+      isRecurring: false,
+    },
+  ];
+
+  const sampleBudgets: Budget[] = [
+    {
+      id: generateDocId('bgt'),
+      userId: acc.uid,
+      categoryId: 'global',
+      categoryName: 'Presupuesto Global Mensual',
+      month: 'monthly',
+      limitAmount: 3500,
+      alertThreshold: 80,
+      notes: 'Tope general para mantener al menos 30% de ahorro mensual.',
+    },
+    {
+      id: generateDocId('bgt'),
+      userId: acc.uid,
+      categoryId: 'cat_alimentacion',
+      categoryName: 'Alimentación',
+      month: 'monthly',
+      limitAmount: 900,
+      alertThreshold: 80,
+      notes: 'Supermercado, mercados y restaurantes.',
+    },
+    {
+      id: generateDocId('bgt'),
+      userId: acc.uid,
+      categoryId: 'cat_entretenimiento',
+      categoryName: 'Entretenimiento y Ocio',
+      month: 'monthly',
+      limitAmount: 400,
+      alertThreshold: 75,
+      notes: 'Salidas, cine y suscripciones.',
+    },
+  ];
+
+  const sampleTags: TagItem[] = [
+    {
+      id: generateDocId('tag'),
+      userId: acc.uid,
+      name: 'Fijo',
+      color: 'slate',
+      description: 'Compromisos mensuales inevitables.',
+    },
+    {
+      id: generateDocId('tag'),
+      userId: acc.uid,
+      name: 'Variable',
+      color: 'amber',
+      description: 'Gastos flexibles del día a día.',
+    },
+    {
+      id: generateDocId('tag'),
+      userId: acc.uid,
+      name: 'Trabajo',
+      color: 'indigo',
+      description: 'Movimientos vinculados a actividad laboral.',
+    },
+    {
+      id: generateDocId('tag'),
+      userId: acc.uid,
+      name: 'Compartido',
+      color: 'teal',
+      description: 'Gastos divididos con familia o amigos.',
+    },
+  ];
+
+  acc.transactions = [...sampleTxs, ...acc.transactions];
+  acc.budgets = [...sampleBudgets, ...acc.budgets];
+  acc.tags = [...sampleTags, ...acc.tags];
+  await idbPutAccount(acc);
 }
