@@ -50,7 +50,7 @@ async function apiRequest<T>(
     ...((options.headers as Record<string, string>) || {}),
   };
   if (inMemoryToken) {
-    headers.Authorization = `Bearer ${inMemoryToken}`;
+    headers['X-Session-Token'] = inMemoryToken;
   }
 
   const res = await fetch(url, { ...options, headers });
@@ -74,11 +74,14 @@ export async function fetchAuthStatus(): Promise<LocalAuthStatus> {
 export async function claimAdminAccount(
   password: string,
   displayName?: string
-): Promise<{ token: string; user: LocalUser }> {
-  const res = await apiRequest<{ token: string; user: LocalUser }>('/api/auth/claim-admin', {
-    method: 'POST',
-    body: JSON.stringify({ password, displayName }),
-  });
+): Promise<{ token: string; user: LocalUser; workspace?: LocalWorkspaceData }> {
+  const res = await apiRequest<{ token: string; user: LocalUser; workspace?: LocalWorkspaceData }>(
+    '/api/auth/claim-admin',
+    {
+      method: 'POST',
+      body: JSON.stringify({ password, displayName }),
+    }
+  );
   setLocalAuthToken(res.token);
   return res;
 }
@@ -87,11 +90,14 @@ export async function registerLocalAccount(input: {
   username: string;
   password: string;
   displayName: string;
-}): Promise<{ token: string; user: LocalUser }> {
-  const res = await apiRequest<{ token: string; user: LocalUser }>('/api/auth/register', {
-    method: 'POST',
-    body: JSON.stringify(input),
-  });
+}): Promise<{ token: string; user: LocalUser; workspace?: LocalWorkspaceData }> {
+  const res = await apiRequest<{ token: string; user: LocalUser; workspace?: LocalWorkspaceData }>(
+    '/api/auth/register',
+    {
+      method: 'POST',
+      body: JSON.stringify(input),
+    }
+  );
   setLocalAuthToken(res.token);
   return res;
 }
@@ -99,11 +105,14 @@ export async function registerLocalAccount(input: {
 export async function loginLocalAccount(
   username: string,
   password: string
-): Promise<{ token: string; user: LocalUser }> {
-  const res = await apiRequest<{ token: string; user: LocalUser }>('/api/auth/login', {
-    method: 'POST',
-    body: JSON.stringify({ username, password }),
-  });
+): Promise<{ token: string; user: LocalUser; workspace?: LocalWorkspaceData }> {
+  const res = await apiRequest<{ token: string; user: LocalUser; workspace?: LocalWorkspaceData }>(
+    '/api/auth/login',
+    {
+      method: 'POST',
+      body: JSON.stringify({ username, password }),
+    }
+  );
   setLocalAuthToken(res.token);
   return res;
 }

@@ -22,6 +22,7 @@ import {
   fetchAuthStatus,
   LocalAuthStatus,
   LocalUser,
+  LocalWorkspaceData,
   loginLocalAccount,
   registerLocalAccount,
 } from '../lib/localApi';
@@ -29,7 +30,7 @@ import {
 interface AuthScreenProps {
   unverifiedUser?: User | null;
   onVerifiedRefresh?: () => Promise<void>;
-  onLocalAuthSuccess: (user: LocalUser) => void;
+  onLocalAuthSuccess: (user: LocalUser, initialWorkspace?: LocalWorkspaceData) => void;
 }
 
 const AUTH_IMAGE_PATH = '/src/assets/images/auth_finance_editorial_1795884677150.jpg';
@@ -94,7 +95,7 @@ export function AuthScreen({
       setLoading(true);
       try {
         const res = await claimAdminAccount(password, displayName.trim() || 'Administrador');
-        onLocalAuthSuccess(res.user);
+        onLocalAuthSuccess(res.user, res.workspace);
       } catch (err) {
         setError(err instanceof Error ? err.message : 'No se pudo configurar el usuario admin.');
       } finally {
@@ -128,14 +129,14 @@ export function AuthScreen({
     try {
       if (mode === 'login') {
         const res = await loginLocalAccount(cleanUser, password);
-        onLocalAuthSuccess(res.user);
+        onLocalAuthSuccess(res.user, res.workspace);
       } else {
         const res = await registerLocalAccount({
           username: cleanUser,
           password,
           displayName: displayName.trim(),
         });
-        onLocalAuthSuccess(res.user);
+        onLocalAuthSuccess(res.user, res.workspace);
       }
     } catch (err: unknown) {
       const apiErr = err as Error & { code?: string };

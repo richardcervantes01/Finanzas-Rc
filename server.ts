@@ -8,7 +8,7 @@ import type { NextFunction, Request, Response } from 'express';
 
 dotenv.config();
 
-const PORT = 3000;
+const PORT = Number(process.env.PORT) || 3000;
 const IS_PROD = process.env.NODE_ENV === 'production';
 
 // Session signing key: process.env with secure ephemeral in-memory fallback
@@ -297,12 +297,18 @@ interface AuthedRequest extends Request {
 }
 
 function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
-  const authHeader = req.headers.authorization || '';
-  if (!authHeader.startsWith('Bearer ')) {
+  const customHeader = req.headers['x-session-token'];
+  let token = typeof customHeader === 'string' ? customHeader.trim() : '';
+  if (!token) {
+    const authHeader = req.headers.authorization || '';
+    if (authHeader.startsWith('Bearer ')) {
+      token = authHeader.slice(7).trim();
+    }
+  }
+  if (!token) {
     res.status(401).json({ error: 'Sesión no autorizada.' });
     return;
   }
-  const token = authHeader.slice(7).trim();
   const payload = verifySessionToken(token);
   if (!payload) {
     res.status(401).json({ error: 'Tu sesión expiró o no es válida. Inicia sesión nuevamente.' });
@@ -310,6 +316,32 @@ function requireAuth(req: AuthedRequest, res: Response, next: NextFunction) {
   }
   req.authUser = payload;
   next();
+}
+
+function getWorkspaceSnapshot(uid: string) {
+  const userRow = db.prepare('SELECT * FROM users WHERE uid = ?').get(uid) as
+    | Record<string, unknown>
+    | undefined;
+  if (!userRow) return null;
+  const txs = db
+    .prepare('SELECT * FROM transactions WHERE user_id = ? ORDER BY date DESC, created_at DESC')
+    .all(uid) as Record<string, unknown>[];
+  const budgets = db
+    .prepare('SELECT * FROM budgets WHERE user_id = ? ORDER BY created_at DESC')
+    .all(uid) as Record<string, unknown>[];
+  const tags = db
+    .prepare('SELECT * FROM tags WHERE user_id = ? ORDER BY name ASC')
+    .all(uid) as Record<string, unknown>[];
+  const categories = db
+    .prepare('SELECT * FROM categories WHERE user_id = ? ORDER BY name ASC')
+    .all(uid) as Record<string, unknown>[];
+  return {
+    profile: serializeUserRow(userRow),
+    transactions: txs.map(serializeTxRow),
+    budgets: budgets.map(serializeBudgetRow),
+    tags: tags.map(serializeTagRow),
+    categories: categories.map(serializeCategoryRow),
+  };
 }
 
 function serializeUserRow(row: Record<string, unknown>) {
@@ -443,14 +475,12 @@ app.post('/api/auth/claim-admin', (req, res) => {
     return;
   }
 
-  const row = db.prepare('SELECT * FROM users WHERE uid = ?').get(ADMIN_UID) as Record<
-    string,
-    unknown
-  >;
   const token = signSessionToken(ADMIN_UID, ADMIN_USERNAME, true);
+  const workspace = getWorkspaceSnapshot(ADMIN_UID);
   res.status(201).json({
     token,
-    user: serializeUserRow(row),
+    user: workspace!.profile,
+    workspace,
   });
 });
 
@@ -493,9 +523,9 @@ app.post('/api/auth/register', (req, res) => {
      VALUES (?, ?, ?, ?, ?, ?, 0, 'PEN', 0, ?, ?)`
   ).run(uid, username, displayName, email, hash, salt, now, now);
 
-  const row = db.prepare('SELECT * FROM users WHERE uid = ?').get(uid) as Record<string, unknown>;
   const token = signSessionToken(uid, username, false);
-  res.status(201).json({ token, user: serializeUserRow(row) });
+  const workspace = getWorkspaceSnapshot(uid);
+  res.status(201).json({ token, user: workspace!.profile, workspace });
 });
 
 app.post('/api/auth/login', (req, res) => {
@@ -526,12 +556,9 @@ app.post('/api/auth/login', (req, res) => {
       }
       clearFailedAttempts(rateKey);
       ensureAdminProfileRow();
-      const row = db.prepare('SELECT * FROM users WHERE uid = ?').get(ADMIN_UID) as Record<
-        string,
-        unknown
-      >;
       const token = signSessionToken(ADMIN_UID, ADMIN_USERNAME, true);
-      res.json({ token, user: serializeUserRow(row) });
+      const workspace = getWorkspaceSnapshot(ADMIN_UID);
+      res.json({ token, user: workspace!.profile, workspace });
       return;
     }
 
@@ -560,7 +587,8 @@ app.post('/api/auth/login', (req, res) => {
 
     clearFailedAttempts(rateKey);
     const token = signSessionToken(ADMIN_UID, ADMIN_USERNAME, true);
-    res.json({ token, user: serializeUserRow(adminRow) });
+    const workspace = getWorkspaceSnapshot(ADMIN_UID);
+    res.json({ token, user: workspace!.profile, workspace });
     return;
   }
 
@@ -581,7 +609,8 @@ app.post('/api/auth/login', (req, res) => {
   clearFailedAttempts(rateKey);
   const uid = String(userRow.uid);
   const token = signSessionToken(uid, String(userRow.username), Number(userRow.is_admin) === 1);
-  res.json({ token, user: serializeUserRow(userRow) });
+  const workspace = getWorkspaceSnapshot(uid);
+  res.json({ token, user: workspace!.profile, workspace });
 });
 
 app.post('/api/auth/logout', requireAuth, (req: AuthedRequest, res) => {
@@ -1219,14 +1248,14 @@ async function startServer() {
   if (!IS_PROD) {
     const { createServer: createViteServer } = await import('vite');
     const vite = await createViteServer({
-      server: { middlewareMode: true },
+      server: { middlewareMode: true, allowedHosts: true },
       appType: 'spa',
     });
     app.use(vite.middlewares);
   } else {
     const distDir = path.resolve(process.cwd(), 'dist');
     app.use(express.static(distDir));
-    app.get('/{*splat}', (_req, res) => {
+    app.get('*', (_req, res) => {
       res.sendFile(path.join(distDir, 'index.html'));
     });
   }

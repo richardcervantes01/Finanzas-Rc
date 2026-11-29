@@ -50,6 +50,7 @@ import {
   deleteLocalTransaction,
   fetchLocalWorkspaceData,
   LocalUser,
+  LocalWorkspaceData,
   logoutLocalAccount,
   seedLocalSampleData,
   toggleLocalTransactionStatus,
@@ -177,9 +178,19 @@ export default function App() {
   }, []);
 
   const handleLocalAuthSuccess = useCallback(
-    async (user: LocalUser) => {
+    async (user: LocalUser, initialWorkspace?: LocalWorkspaceData) => {
       setLocalUser(user);
       setProfile(user);
+      if (initialWorkspace) {
+        setProfile(initialWorkspace.profile);
+        setLocalUser(initialWorkspace.profile);
+        setTransactions(initialWorkspace.transactions);
+        setBudgets(initialWorkspace.budgets);
+        setUserTags(initialWorkspace.tags);
+        setCustomCategories(initialWorkspace.categories);
+        setDataLoading(false);
+        return;
+      }
       setDataLoading(true);
       try {
         await refreshLocalWorkspace();
