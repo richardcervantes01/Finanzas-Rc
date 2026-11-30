@@ -26,6 +26,11 @@ import {
   setUserApprovalStatus,
 } from '../lib/financeService';
 import {
+  formatAccountIdentifier,
+  formatRawLoginValue,
+  isInternalUsernameEmail,
+} from '../lib/authIdentifier';
+import {
   ApprovalStatus,
   CURRENCIES,
   CurrencyCode,
@@ -120,7 +125,8 @@ export function FirebaseAdminUsersView({
       if (!q) return true;
       return (
         u.displayName.toLowerCase().includes(q) ||
-        u.email.toLowerCase().includes(q)
+        u.email.toLowerCase().includes(q) ||
+        formatAccountIdentifier(u.email).toLowerCase().includes(q)
       );
     });
   }, [users, filter, search]);
@@ -167,7 +173,9 @@ export function FirebaseAdminUsersView({
 
   const handleCopyCredentials = async () => {
     if (!createdCredentials) return;
-    const text = `Acceso a Caudal\nNombre: ${createdCredentials.displayName}\nCorreo: ${createdCredentials.email}\nContraseña: ${createdCredentials.password}`;
+    const loginId = formatRawLoginValue(createdCredentials.email);
+    const label = isInternalUsernameEmail(createdCredentials.email) ? 'Usuario' : 'Correo';
+    const text = `Acceso a Caudal\nNombre: ${createdCredentials.displayName}\n${label}: ${loginId}\nContraseña: ${createdCredentials.password}`;
     try {
       await navigator.clipboard.writeText(text);
       setCopiedCreds(true);
@@ -412,7 +420,7 @@ export function FirebaseAdminUsersView({
                   </div>
 
                   <p className="text-xs text-slate-500 truncate">
-                    {u.email} · Registrado: {formatTimestamp(u.createdAt)}
+                    {formatAccountIdentifier(u.email)} · Registrado: {formatTimestamp(u.createdAt)}
                   </p>
                 </div>
 
@@ -530,8 +538,12 @@ export function FirebaseAdminUsersView({
                     <span className="font-semibold text-slate-900">{createdCredentials.displayName}</span>
                   </div>
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-slate-500">Correo</span>
-                    <span className="font-mono-num text-slate-900">{createdCredentials.email}</span>
+                    <span className="text-slate-500">
+                      {isInternalUsernameEmail(createdCredentials.email) ? 'Usuario' : 'Correo'}
+                    </span>
+                    <span className="font-mono-num text-slate-900">
+                      {formatRawLoginValue(createdCredentials.email)}
+                    </span>
                   </div>
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-slate-500">Contraseña</span>
@@ -578,27 +590,32 @@ export function FirebaseAdminUsersView({
                     maxLength={LIMITS.DISPLAY_NAME_MAX}
                     value={newName}
                     onChange={(e) => setNewName(e.target.value)}
-                    placeholder="Ej. Carlos Mendoza"
+                    placeholder="Ej. Richard Cervantes"
                     className="w-full px-3.5 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600"
                   />
                 </div>
 
                 <div>
                   <label htmlFor="admin-new-email" className="block text-xs font-medium text-slate-700 mb-1.5">
-                    Correo electrónico
+                    Usuario o correo electrónico
                   </label>
                   <div className="relative">
                     <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                     <input
                       id="admin-new-email"
-                      type="email"
+                      type="text"
+                      autoCapitalize="none"
+                      autoCorrect="off"
                       required
                       value={newEmail}
                       onChange={(e) => setNewEmail(e.target.value)}
-                      placeholder="persona@ejemplo.com"
+                      placeholder="Ej. rcervantes o persona@ejemplo.com"
                       className="w-full pl-9 pr-3.5 py-2 text-sm border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600"
                     />
                   </div>
+                  <p className="text-[11px] text-slate-500 mt-1">
+                    Puedes usar un usuario corto (ej. <span className="font-mono-num">rcervantes</span>) o un correo real (permite enviar enlace de recuperación).
+                  </p>
                 </div>
 
                 <div>
@@ -737,30 +754,52 @@ export function FirebaseAdminUsersView({
                 </div>
               )}
 
-              <p className="text-sm text-slate-600 leading-relaxed">
-                Enviaremos un correo oficial de Firebase a{' '}
-                <strong className="text-slate-900">{resetTarget.email}</strong> ({resetTarget.displayName}) con un enlace seguro para que pueda definir una nueva contraseña.
-              </p>
+              {isInternalUsernameEmail(resetTarget.email) ? (
+                <div className="space-y-3">
+                  <p className="text-sm text-slate-600 leading-relaxed">
+                    La cuenta <strong className="text-slate-900">{formatAccountIdentifier(resetTarget.email)}</strong> ({resetTarget.displayName}) usa un usuario corto sin bandeja de correo electrónico, por lo que Firebase no puede enviarle un enlace por email.
+                  </p>
+                  <p className="text-xs text-slate-500 bg-slate-50 border border-slate-200 rounded-lg p-3 leading-relaxed">
+                    El usuario puede cambiar su contraseña en cualquier momento desde <strong>Ajustes → Cambiar contraseña</strong>. Si necesita restablecer contraseñas por correo en el futuro, crea la cuenta con un correo electrónico real.
+                  </p>
+                  <div className="pt-2 border-t border-slate-200 flex items-center justify-end">
+                    <button
+                      type="button"
+                      onClick={() => setResetTarget(null)}
+                      className="px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 cursor-pointer"
+                    >
+                      Entendido
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <>
+                  <p className="text-sm text-slate-600 leading-relaxed">
+                    Enviaremos un correo oficial de Firebase a{' '}
+                    <strong className="text-slate-900">{resetTarget.email}</strong> ({resetTarget.displayName}) con un enlace seguro para que pueda definir una nueva contraseña.
+                  </p>
 
-              <div className="pt-2 border-t border-slate-200 flex items-center justify-end gap-2.5">
-                <button
-                  type="button"
-                  disabled={sendingReset}
-                  onClick={() => setResetTarget(null)}
-                  className="px-4 py-2 text-sm font-medium text-slate-600 border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="button"
-                  disabled={sendingReset}
-                  onClick={handleConfirmResetPassword}
-                  className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
-                >
-                  <KeyRound className="w-4 h-4" />
-                  {sendingReset ? 'Enviando...' : 'Enviar enlace'}
-                </button>
-              </div>
+                  <div className="pt-2 border-t border-slate-200 flex items-center justify-end gap-2.5">
+                    <button
+                      type="button"
+                      disabled={sendingReset}
+                      onClick={() => setResetTarget(null)}
+                      className="px-4 py-2 text-sm font-medium text-slate-600 border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
+                    >
+                      Cancelar
+                    </button>
+                    <button
+                      type="button"
+                      disabled={sendingReset}
+                      onClick={handleConfirmResetPassword}
+                      className="inline-flex items-center gap-2 px-4 py-2 text-sm font-medium text-white bg-slate-900 rounded-lg hover:bg-slate-800 disabled:opacity-60 cursor-pointer"
+                    >
+                      <KeyRound className="w-4 h-4" />
+                      {sendingReset ? 'Enviando...' : 'Enviar enlace'}
+                    </button>
+                  </div>
+                </>
+              )}
             </div>
           </div>
         </div>

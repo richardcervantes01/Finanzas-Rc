@@ -17,6 +17,7 @@ import {
   User as UserIcon,
 } from 'lucide-react';
 import { auth } from '../lib/firebase';
+import { normalizeLoginIdentifier } from '../lib/authIdentifier';
 import { ensureUserProfile, updateUserProfile } from '../lib/financeService';
 import { LocalUser, LocalWorkspaceData } from '../lib/localApi';
 
@@ -41,11 +42,11 @@ function mapFirebaseAuthError(err: unknown): string {
     case 'auth/invalid-credential':
     case 'auth/wrong-password':
     case 'auth/user-not-found':
-      return 'Correo o contraseña incorrectos. Verifica tus datos e intenta nuevamente.';
+      return 'Usuario/correo o contraseña incorrectos. Verifica tus datos e intenta nuevamente.';
     case 'auth/invalid-email':
-      return 'Ingresa un correo electrónico válido.';
+      return 'Ingresa un usuario o correo electrónico válido.';
     case 'auth/email-already-in-use':
-      return 'Este correo ya tiene una cuenta registrada. Inicia sesión o recupera tu contraseña.';
+      return 'Este usuario o correo ya tiene una cuenta registrada. Inicia sesión o prueba otro.';
     case 'auth/weak-password':
       return 'La contraseña debe tener al menos 6 caracteres.';
     case 'auth/user-disabled':
@@ -77,16 +78,24 @@ export function AuthScreen(_props: AuthScreenProps) {
     setError(null);
     setNotice(null);
 
-    const cleanEmail = fbEmail.trim().toLowerCase();
-    if (!cleanEmail || !cleanEmail.includes('@')) {
-      setError('Ingresa un correo electrónico válido.');
+    let normalized;
+    try {
+      normalized = normalizeLoginIdentifier(fbEmail);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Ingresa un usuario o correo válido.');
       return;
     }
 
     if (fbMode === 'reset') {
+      if (normalized.isUsername) {
+        setError(
+          'La recuperación por correo solo aplica a cuentas registradas con un correo real. Si ingresas con usuario corto (ej. rcervantes), comunícate con el administrador.'
+        );
+        return;
+      }
       setFbLoading(true);
       try {
-        await sendPasswordResetEmail(auth, cleanEmail);
+        await sendPasswordResetEmail(auth, normalized.authEmail);
         setNotice(
           'Si el correo está registrado, enviamos un enlace para restablecer tu contraseña. Revisa tu bandeja de entrada o correo no deseado.'
         );
@@ -118,7 +127,7 @@ export function AuthScreen(_props: AuthScreenProps) {
       setFbLoading(true);
       try {
         const safeName = cleanName.slice(0, 80);
-        const cred = await createUserWithEmailAndPassword(auth, cleanEmail, fbPassword);
+        const cred = await createUserWithEmailAndPassword(auth, normalized.authEmail, fbPassword);
         await updateProfile(cred.user, { displayName: safeName });
         const profile = await ensureUserProfile(cred.user);
         if (profile.displayName !== safeName) {
@@ -138,7 +147,7 @@ export function AuthScreen(_props: AuthScreenProps) {
 
     setFbLoading(true);
     try {
-      await signInWithEmailAndPassword(auth, cleanEmail, fbPassword);
+      await signInWithEmailAndPassword(auth, normalized.authEmail, fbPassword);
     } catch (err) {
       setError(mapFirebaseAuthError(err));
     } finally {
@@ -214,10 +223,10 @@ export function AuthScreen(_props: AuthScreenProps) {
             </h2>
             <p className="text-sm text-slate-500 mt-1.5">
               {fbMode === 'register'
-                ? 'Crea tu cuenta con correo y contraseña. Una vez registrada, quedará pendiente hasta que el administrador la autorice.'
+                ? 'Crea tu cuenta con usuario (ej. rcervantes) o correo y contraseña. Quedará pendiente hasta que el administrador la autorice.'
                 : fbMode === 'reset'
-                ? 'Ingresa tu correo y te enviaremos un enlace para definir una nueva contraseña.'
-                : 'Ingresa con tu correo electrónico y contraseña para ver tu reporte financiero sincronizado en tiempo real.'}
+                ? 'Ingresa el correo electrónico de tu cuenta y te enviaremos un enlace para definir una nueva contraseña.'
+                : 'Ingresa con tu usuario o correo electrónico y contraseña para ver tu reporte financiero.'}
             </p>
           </div>
 
@@ -296,18 +305,24 @@ export function AuthScreen(_props: AuthScreenProps) {
 
             <div>
               <label htmlFor="fb-email" className="block text-xs font-medium text-slate-700 mb-1.5">
-                Correo electrónico
+                {fbMode === 'reset' ? 'Correo electrónico' : 'Usuario o correo electrónico'}
               </label>
               <div className="relative">
                 <Mail className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
                 <input
                   id="fb-email"
-                  type="email"
-                  autoComplete="email"
+                  type={fbMode === 'reset' ? 'email' : 'text'}
+                  autoComplete="username"
+                  autoCapitalize="none"
+                  autoCorrect="off"
                   required
                   value={fbEmail}
                   onChange={(e) => setFbEmail(e.target.value)}
-                  placeholder="usuario@ejemplo.com"
+                  placeholder={
+                    fbMode === 'reset'
+                      ? 'usuario@ejemplo.com'
+                      : 'Ej. rcervantes o correo@ejemplo.com'
+                  }
                   className="w-full pl-9 pr-3.5 py-2.5 text-sm border border-slate-200 rounded-lg bg-white text-slate-900 placeholder:text-slate-400 focus:outline-none focus:ring-2 focus:ring-emerald-600/20 focus:border-emerald-600"
                 />
               </div>

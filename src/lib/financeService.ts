@@ -20,6 +20,7 @@ import {
   writeBatch,
 } from 'firebase/firestore';
 import { auth, db, getSecondaryAuth, handleFirestoreError, OperationType } from './firebase';
+import { isInternalUsernameEmail, normalizeLoginIdentifier } from './authIdentifier';
 import {
   AccentColor,
   ApprovalStatus,
@@ -253,9 +254,9 @@ function mapAdminAuthError(err: unknown): string {
       : '';
   switch (code) {
     case 'auth/email-already-in-use':
-      return 'Ese correo ya tiene una cuenta registrada en Firebase.';
+      return 'Ese usuario o correo ya tiene una cuenta registrada en Firebase.';
     case 'auth/invalid-email':
-      return 'Ingresa un correo electrónico válido.';
+      return 'Ingresa un usuario o correo electrónico válido.';
     case 'auth/weak-password':
       return 'La contraseña debe tener al menos 6 caracteres.';
     case 'auth/operation-not-allowed':
@@ -274,13 +275,10 @@ export async function adminCreateFirebaseUser(
   input: AdminCreateUserInput
 ): Promise<UserProfile> {
   const safeName = clampString(input.displayName, LIMITS.DISPLAY_NAME_MAX);
-  const cleanEmail = clampString(input.email, 160).toLowerCase();
   if (!safeName) {
     throw new Error('Ingresa el nombre de la persona.');
   }
-  if (!cleanEmail || !cleanEmail.includes('@')) {
-    throw new Error('Ingresa un correo electrónico válido.');
-  }
+  const { authEmail } = normalizeLoginIdentifier(input.email);
   if ((input.password || '').length < 6) {
     throw new Error('La contraseña debe tener al menos 6 caracteres.');
   }
@@ -288,7 +286,7 @@ export async function adminCreateFirebaseUser(
   const secondaryAuth = getSecondaryAuth();
   let createdUid = '';
   try {
-    const cred = await createUserWithEmailAndPassword(secondaryAuth, cleanEmail, input.password);
+    const cred = await createUserWithEmailAndPassword(secondaryAuth, authEmail, input.password);
     createdUid = cred.user.uid;
     await updateProfile(cred.user, { displayName: safeName });
   } catch (err) {
@@ -309,7 +307,7 @@ export async function adminCreateFirebaseUser(
     await setDoc(doc(db, 'users', createdUid), {
       uid: createdUid,
       displayName: safeName,
-      email: cleanEmail,
+      email: authEmail,
       currency: input.currency || 'PEN',
       monthlyIncomeGoal: 0,
       role,
@@ -322,7 +320,7 @@ export async function adminCreateFirebaseUser(
     return {
       uid: createdUid,
       displayName: safeName,
-      email: cleanEmail,
+      email: authEmail,
       currency: input.currency || 'PEN',
       monthlyIncomeGoal: 0,
       role,
@@ -338,6 +336,11 @@ export async function adminSendPasswordReset(email: string): Promise<void> {
   const cleanEmail = clampString(email, 160).toLowerCase();
   if (!cleanEmail || !cleanEmail.includes('@')) {
     throw new Error('Correo electrónico no válido.');
+  }
+  if (isInternalUsernameEmail(cleanEmail)) {
+    throw new Error(
+      'Esta cuenta fue creada con usuario corto (sin correo real), por lo que no puede recibir correos de restablecimiento. El usuario puede cambiar su contraseña desde Ajustes al iniciar sesión.'
+    );
   }
   try {
     await sendPasswordResetEmail(auth, cleanEmail);

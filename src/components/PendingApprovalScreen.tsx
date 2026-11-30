@@ -1,5 +1,6 @@
 import React from 'react';
 import { Clock, LogOut, ShieldAlert, ShieldBan } from 'lucide-react';
+import { formatAccountIdentifier, isInternalUsernameEmail } from '../lib/authIdentifier';
 import { ApprovalStatus, UserProfile } from '../types/finance';
 
 interface PendingApprovalScreenProps {
@@ -65,8 +66,12 @@ export function PendingApprovalScreen({ profile, onSignOut }: PendingApprovalScr
             <span className="font-semibold text-slate-900 truncate">{profile.displayName}</span>
           </div>
           <div className="flex items-center justify-between gap-2">
-            <span className="text-slate-500">Correo</span>
-            <span className="font-medium text-slate-700 truncate">{profile.email}</span>
+            <span className="text-slate-500">
+              {isInternalUsernameEmail(profile.email) ? 'Usuario' : 'Correo'}
+            </span>
+            <span className="font-medium text-slate-700 truncate">
+              {formatAccountIdentifier(profile.email)}
+            </span>
           </div>
         </div>
 

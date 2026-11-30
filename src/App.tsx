@@ -22,6 +22,7 @@ import {
   X,
 } from 'lucide-react';
 import { auth } from './lib/firebase';
+import { formatAccountIdentifier } from './lib/authIdentifier';
 import {
   deleteReceiptPhotoLocal,
   getReceiptPhotosMap,
@@ -534,7 +535,7 @@ export default function App() {
   const accountLabel =
     sessionMode === 'local'
       ? `@${localUser?.username || 'usuario'}`
-      : firebaseUser?.email || '';
+      : formatAccountIdentifier(firebaseUser?.email || '');
 
   const openNewTransaction = (type: TransactionType = 'expense', budgetId = '') => {
     setEditingTx(null);

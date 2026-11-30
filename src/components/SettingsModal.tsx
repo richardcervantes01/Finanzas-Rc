@@ -1,7 +1,13 @@
 import React, { useEffect, useState } from 'react';
-import { sendPasswordResetEmail } from 'firebase/auth';
+import {
+  EmailAuthProvider,
+  reauthenticateWithCredential,
+  sendPasswordResetEmail,
+  updatePassword,
+} from 'firebase/auth';
 import { CheckCircle2, Cloud, KeyRound, X } from 'lucide-react';
 import { auth } from '../lib/firebase';
+import { isInternalUsernameEmail } from '../lib/authIdentifier';
 import { changeLocalPassword } from '../lib/localApi';
 import { CURRENCIES, CurrencyCode, LIMITS, UserProfile } from '../types/finance';
 
@@ -79,7 +85,7 @@ export function SettingsModal({
   };
 
   const handleFirebaseReset = async () => {
-    if (!profile.email) return;
+    if (!profile.email || isInternalUsernameEmail(profile.email)) return;
     setError(null);
     try {
       await sendPasswordResetEmail(auth, profile.email);
@@ -89,22 +95,49 @@ export function SettingsModal({
     }
   };
 
-  const handleLocalPasswordUpdate = async () => {
+  const handlePasswordUpdate = async () => {
     setError(null);
     setPwdSuccess(false);
-    if (newPwd.length < 4) {
-      setError('La nueva contraseña debe tener al menos 4 caracteres.');
+    const minLen = sessionMode === 'firebase' ? 6 : 4;
+    if (newPwd.length < minLen) {
+      setError(`La nueva contraseña debe tener al menos ${minLen} caracteres.`);
+      return;
+    }
+    if (!currentPwd) {
+      setError('Ingresa tu contraseña actual.');
       return;
     }
     setPwdSaving(true);
     try {
-      await changeLocalPassword(currentPwd, newPwd);
+      if (sessionMode === 'local') {
+        await changeLocalPassword(currentPwd, newPwd);
+      } else {
+        const user = auth.currentUser;
+        if (!user || !user.email) {
+          throw new Error('Sesión no disponible. Inicia sesión nuevamente.');
+        }
+        const credential = EmailAuthProvider.credential(user.email, currentPwd);
+        await reauthenticateWithCredential(user, credential);
+        await updatePassword(user, newPwd);
+      }
       setPwdSuccess(true);
       setCurrentPwd('');
       setNewPwd('');
       setShowPwdForm(false);
-    } catch (err) {
-      setError(err instanceof Error ? err.message : 'No se pudo actualizar la contraseña.');
+    } catch (err: unknown) {
+      const code =
+        typeof err === 'object' && err !== null && 'code' in err
+          ? String((err as { code?: unknown }).code)
+          : '';
+      if (code === 'auth/wrong-password' || code === 'auth/invalid-credential') {
+        setError('La contraseña actual es incorrecta.');
+      } else if (code === 'auth/weak-password') {
+        setError('La nueva contraseña es muy débil. Usa al menos 6 caracteres.');
+      } else if (code === 'auth/requires-recent-login') {
+        setError('Por seguridad, cierra sesión e ingresa nuevamente antes de cambiar tu contraseña.');
+      } else {
+        setError(err instanceof Error ? err.message : 'No se pudo actualizar la contraseña.');
+      }
     } finally {
       setPwdSaving(false);
     }
@@ -174,7 +207,9 @@ export function SettingsModal({
 
           <div>
             <label className="block text-xs font-medium text-slate-700 mb-1.5">
-              {sessionMode === 'local' ? 'Usuario de acceso' : 'Correo de acceso'}
+              {sessionMode === 'local' || isInternalUsernameEmail(profile.email)
+                ? 'Usuario de acceso'
+                : 'Correo de acceso'}
             </label>
             <input
               type="text"
@@ -219,82 +254,88 @@ export function SettingsModal({
 
           <div className="pt-3 border-t border-slate-100 space-y-2.5">
             <p className="text-xs font-medium text-slate-700">Seguridad y contraseña</p>
-            {sessionMode === 'local' ? (
-              <>
-                {pwdSuccess && (
-                  <div className="flex items-center gap-2 text-xs text-emerald-700">
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span>Contraseña actualizada correctamente.</span>
-                  </div>
+
+            {sessionMode === 'firebase' && (
+              <div className="flex items-start gap-2.5 p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 leading-relaxed">
+                <Cloud className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                <span>
+                  Sincronizado en tiempo real con Firebase Firestore.
+                </span>
+              </div>
+            )}
+
+            {pwdSuccess && (
+              <div className="flex items-center gap-2 text-xs text-emerald-700">
+                <CheckCircle2 className="w-4 h-4" />
+                <span>Contraseña actualizada correctamente.</span>
+              </div>
+            )}
+
+            {!showPwdForm ? (
+              <div className="flex flex-wrap items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowPwdForm(true)}
+                  className="inline-flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  Cambiar contraseña
+                </button>
+
+                {sessionMode === 'firebase' && !isInternalUsernameEmail(profile.email) && (
+                  resetSent ? (
+                    <span className="inline-flex items-center gap-1.5 text-xs text-emerald-700">
+                      <CheckCircle2 className="w-3.5 h-3.5" />
+                      Enlace enviado al correo
+                    </span>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleFirebaseReset}
+                      className="inline-flex items-center gap-1.5 px-3 py-2 text-xs font-medium text-slate-600 border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
+                    >
+                      Enviar enlace por correo
+                    </button>
+                  )
                 )}
-                {!showPwdForm ? (
-                  <button
-                    type="button"
-                    onClick={() => setShowPwdForm(true)}
-                    className="inline-flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
-                  >
-                    <KeyRound className="w-3.5 h-3.5" />
-                    Cambiar contraseña
-                  </button>
-                ) : (
-                  <div className="space-y-2.5 p-3 rounded-lg bg-slate-50 border border-slate-200">
-                    <input
-                      type="password"
-                      value={currentPwd}
-                      onChange={(e) => setCurrentPwd(e.target.value)}
-                      placeholder="Contraseña actual"
-                      className="w-full px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-md"
-                    />
-                    <input
-                      type="password"
-                      value={newPwd}
-                      onChange={(e) => setNewPwd(e.target.value)}
-                      placeholder="Nueva contraseña (mín. 4 caracteres)"
-                      className="w-full px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-md"
-                    />
-                    <div className="flex items-center justify-end gap-2">
-                      <button
-                        type="button"
-                        onClick={() => setShowPwdForm(false)}
-                        className="px-2.5 py-1 text-xs text-slate-600 hover:text-slate-900 cursor-pointer"
-                      >
-                        Cancelar
-                      </button>
-                      <button
-                        type="button"
-                        disabled={pwdSaving}
-                        onClick={handleLocalPasswordUpdate}
-                        className="px-3 py-1 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
-                      >
-                        {pwdSaving ? 'Actualizando...' : 'Actualizar'}
-                      </button>
-                    </div>
-                  </div>
-                )}
-              </>
+              </div>
             ) : (
-              <div className="space-y-2.5">
-                <div className="flex items-start gap-2.5 p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 leading-relaxed">
-                  <Cloud className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
-                  <span>
-                    Sincronizado en tiempo real con Firebase Firestore usando correo y contraseña.
-                  </span>
-                </div>
-                {resetSent ? (
-                  <div className="flex items-center gap-2 text-xs text-emerald-700">
-                    <CheckCircle2 className="w-4 h-4" />
-                    <span>Enviamos un correo para cambiar tu contraseña.</span>
-                  </div>
-                ) : (
+              <div className="space-y-2.5 p-3 rounded-lg bg-slate-50 border border-slate-200">
+                <input
+                  type="password"
+                  value={currentPwd}
+                  onChange={(e) => setCurrentPwd(e.target.value)}
+                  placeholder="Contraseña actual"
+                  className="w-full px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-md"
+                />
+                <input
+                  type="password"
+                  value={newPwd}
+                  onChange={(e) => setNewPwd(e.target.value)}
+                  placeholder={
+                    sessionMode === 'firebase'
+                      ? 'Nueva contraseña (mín. 6 caracteres)'
+                      : 'Nueva contraseña (mín. 4 caracteres)'
+                  }
+                  className="w-full px-3 py-1.5 text-xs bg-white border border-slate-200 rounded-md"
+                />
+                <div className="flex items-center justify-end gap-2">
                   <button
                     type="button"
-                    onClick={handleFirebaseReset}
-                    className="inline-flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
+                    onClick={() => setShowPwdForm(false)}
+                    className="px-2.5 py-1 text-xs text-slate-600 hover:text-slate-900 cursor-pointer"
                   >
-                    <KeyRound className="w-3.5 h-3.5" />
-                    Enviar enlace para cambiar contraseña
+                    Cancelar
                   </button>
-                )}
+                  <button
+                    type="button"
+                    disabled={pwdSaving}
+                    onClick={handlePasswordUpdate}
+                    className="px-3 py-1 text-xs font-medium text-white bg-slate-900 rounded-md hover:bg-slate-800 disabled:opacity-50 cursor-pointer"
+                  >
+                    {pwdSaving ? 'Actualizando...' : 'Actualizar'}
+                  </button>
+                </div>
               </div>
             )}
           </div>
