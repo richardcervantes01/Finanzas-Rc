@@ -315,7 +315,7 @@ export function AuthScreen({ onLocalAuthSuccess }: AuthScreenProps) {
             </h2>
             <p className="text-sm text-slate-500 mt-1.5">
               {fbMode === 'register'
-                ? 'Registra un correo y contraseña para acceder a tu reporte financiero sincronizado en Firebase.'
+                ? 'Crea tu cuenta con correo y contraseña. Una vez registrada, quedará pendiente hasta que el administrador la autorice.'
                 : fbMode === 'reset'
                 ? 'Ingresa tu correo y te enviaremos un enlace para definir una nueva contraseña.'
                 : 'Ingresa con tu correo electrónico y contraseña para ver tu reporte financiero sincronizado en tiempo real.'}

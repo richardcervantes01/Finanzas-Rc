@@ -16,6 +16,7 @@ import {
 import { db, handleFirestoreError, OperationType } from './firebase';
 import {
   AccentColor,
+  ApprovalStatus,
   Budget,
   CategoryItem,
   CurrencyCode,
@@ -27,12 +28,15 @@ import {
   TransactionStatus,
   TransactionType,
   UserProfile,
+  UserRole,
   generateDocId,
   getCurrentMonthISO,
   getMonthDateRange,
   getTodayISO,
   sanitizeId,
 } from '../types/finance';
+
+const PRIMARY_ADMIN_EMAIL = 'richardcervantes01@gmail.com';
 
 function clampString(val: string, max: number): string {
   return (val || '').trim().slice(0, max);
@@ -57,25 +61,85 @@ function sanitizeTags(tags: string[]): string[] {
   return cleaned;
 }
 
+async function resolveBootstrapAdminUid(user: User): Promise<string | null> {
+  const ref = doc(db, 'appConfig', 'adminBootstrap');
+  try {
+    const snap = await getDoc(ref);
+    if (snap.exists()) {
+      const data = snap.data() as { adminUid?: string };
+      return data.adminUid || null;
+    }
+    // First authenticated user claims the immutable admin bootstrap lock
+    await setDoc(ref, {
+      adminUid: user.uid,
+      createdAt: serverTimestamp(),
+    });
+    return user.uid;
+  } catch {
+    // If another user claimed it concurrently, try reading again
+    try {
+      const retry = await getDoc(ref);
+      if (retry.exists()) {
+        const data = retry.data() as { adminUid?: string };
+        return data.adminUid || null;
+      }
+    } catch {
+      // ignore
+    }
+    return null;
+  }
+}
+
 export async function ensureUserProfile(user: User): Promise<UserProfile> {
   const path = `users/${user.uid}`;
   const ref = doc(db, 'users', user.uid);
   try {
+    const bootstrapAdminUid = await resolveBootstrapAdminUid(user);
+    const isPrimaryEmail = (user.email || '').trim().toLowerCase() === PRIMARY_ADMIN_EMAIL;
+    const isBootstrapAdmin = isPrimaryEmail || bootstrapAdminUid === user.uid;
+
     const snap = await getDoc(ref);
     if (snap.exists()) {
-      return snap.data() as UserProfile;
+      const existing = snap.data() as UserProfile;
+      // One-time migration for legacy profiles created before role/approvalStatus existed
+      if (!existing.role || !existing.approvalStatus) {
+        const nextRole: UserRole = isBootstrapAdmin ? 'admin' : 'user';
+        const nextStatus: ApprovalStatus = isBootstrapAdmin ? 'approved' : 'pending';
+        const nextApprovedBy = isBootstrapAdmin ? user.uid : '';
+        await updateDoc(ref, {
+          role: nextRole,
+          approvalStatus: nextStatus,
+          approvedBy: nextApprovedBy,
+          updatedAt: serverTimestamp(),
+        });
+        return {
+          ...existing,
+          role: nextRole,
+          approvalStatus: nextStatus,
+          approvedBy: nextApprovedBy,
+        };
+      }
+      return existing;
     }
+
     const fallbackName =
       clampString(user.displayName || '', LIMITS.DISPLAY_NAME_MAX) ||
       clampString((user.email || 'Usuario').split('@')[0], LIMITS.DISPLAY_NAME_MAX) ||
       'Usuario';
     const email = clampString(user.email || 'usuario@local.app', 160);
+    const role: UserRole = isBootstrapAdmin ? 'admin' : 'user';
+    const approvalStatus: ApprovalStatus = isBootstrapAdmin ? 'approved' : 'pending';
+    const approvedBy = isBootstrapAdmin ? user.uid : '';
+
     const payload = {
       uid: user.uid,
       displayName: fallbackName,
       email,
       currency: 'PEN' as CurrencyCode,
       monthlyIncomeGoal: 0,
+      role,
+      approvalStatus,
+      approvedBy,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     };
@@ -86,9 +150,84 @@ export async function ensureUserProfile(user: User): Promise<UserProfile> {
       email,
       currency: 'PEN',
       monthlyIncomeGoal: 0,
+      role,
+      approvalStatus,
+      approvedBy,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+export function subscribeAllUsers(
+  onData: (users: UserProfile[]) => void,
+  onError?: (err: Error) => void
+) {
+  const path = 'users';
+  return onSnapshot(
+    collection(db, 'users'),
+    (snap) => {
+      const list: UserProfile[] = snap.docs.map((d) => {
+        const data = d.data() as UserProfile;
+        return {
+          ...data,
+          uid: data.uid || d.id,
+          role: data.role || 'user',
+          approvalStatus: data.approvalStatus || 'pending',
+          approvedBy: data.approvedBy || '',
+        };
+      });
+      const orderRank: Record<ApprovalStatus, number> = {
+        pending: 0,
+        approved: 1,
+        rejected: 2,
+      };
+      list.sort((a, b) => {
+        const rankDiff =
+          orderRank[a.approvalStatus || 'pending'] - orderRank[b.approvalStatus || 'pending'];
+        if (rankDiff !== 0) return rankDiff;
+        const aMs = a.createdAt?.toMillis?.() ?? 0;
+        const bMs = b.createdAt?.toMillis?.() ?? 0;
+        return bMs - aMs;
+      });
+      onData(list);
+    },
+    (error) => {
+      try {
+        handleFirestoreError(error, OperationType.LIST, path);
+      } catch (e) {
+        if (onError && e instanceof Error) onError(e);
+      }
+    }
+  );
+}
+
+export async function setUserApprovalStatus(
+  adminUid: string,
+  targetUid: string,
+  approvalStatus: ApprovalStatus,
+  role: UserRole = 'user'
+): Promise<void> {
+  const path = `users/${targetUid}`;
+  const ref = doc(db, 'users', targetUid);
+  try {
+    await updateDoc(ref, {
+      approvalStatus,
+      role,
+      approvedBy: adminUid,
+      updatedAt: serverTimestamp(),
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function deleteUserProfileDoc(targetUid: string): Promise<void> {
+  const path = `users/${targetUid}`;
+  try {
+    await deleteDoc(doc(db, 'users', targetUid));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 

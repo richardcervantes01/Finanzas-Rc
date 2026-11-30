@@ -24,6 +24,9 @@ export type AccentColor =
   | 'sky'
   | 'violet';
 
+export type UserRole = 'admin' | 'user';
+export type ApprovalStatus = 'pending' | 'approved' | 'rejected';
+
 export interface UserProfile {
   uid: string;
   displayName: string;
@@ -31,6 +34,9 @@ export interface UserProfile {
   email: string;
   currency: CurrencyCode;
   monthlyIncomeGoal: number;
+  role?: UserRole;
+  approvalStatus?: ApprovalStatus;
+  approvedBy?: string;
   isAdmin?: boolean;
   createdAt?: Timestamp | null;
   updatedAt?: Timestamp | null;

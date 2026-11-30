@@ -44,6 +44,7 @@ import {
   ensureUserProfile,
   seedSampleData,
   setActivePeriod,
+  subscribeAllUsers,
   subscribeBudgets,
   subscribeCategories,
   subscribePeriods,
@@ -111,6 +112,8 @@ import { TransactionModal } from './components/TransactionModal';
 import { SettingsModal } from './components/SettingsModal';
 import { PeriodSetupModal } from './components/PeriodSetupModal';
 import { AdminUsersView } from './components/AdminUsersView';
+import { FirebaseAdminUsersView } from './components/FirebaseAdminUsersView';
+import { PendingApprovalScreen } from './components/PendingApprovalScreen';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 
 type NavTab =
@@ -137,6 +140,8 @@ export default function App() {
   const [authReady, setAuthReady] = useState(false);
 
   const [profile, setProfile] = useState<UserProfile | null>(null);
+  const [profileLoaded, setProfileLoaded] = useState(false);
+  const [firebaseUsers, setFirebaseUsers] = useState<UserProfile[]>([]);
   const [periods, setPeriods] = useState<Period[]>([]);
   const [transactions, setTransactions] = useState<Transaction[]>([]);
   const [budgets, setBudgets] = useState<Budget[]>([]);
@@ -207,6 +212,8 @@ export default function App() {
           setAuthReady(true);
           if (!nextUser && !localUser) {
             setProfile(null);
+            setProfileLoaded(false);
+            setFirebaseUsers([]);
             setPeriods([]);
             setTransactions([]);
             setBudgets([]);
@@ -282,30 +289,34 @@ export default function App() {
     [applyWorkspaceSnapshot, refreshLocalWorkspace]
   );
 
-  // Firebase real-time sync when signed in with Firebase
+  const isFirebaseAdmin =
+    sessionMode === 'firebase' &&
+    Boolean(
+      profile?.role === 'admin' ||
+        firebaseUser?.email?.trim().toLowerCase() === 'richardcervantes01@gmail.com'
+    );
+
+  const isFirebaseApproved =
+    sessionMode === 'firebase' &&
+    Boolean(profile && (profile.approvalStatus === 'approved' || isFirebaseAdmin));
+
+  // Step 1: Load and subscribe to the Firebase user's own profile (tracks live approval status)
   useEffect(() => {
     if (!authReady || sessionMode !== 'firebase' || !firebaseUser) return;
 
     let cancelled = false;
     let unsubProfile: (() => void) | undefined;
-    let unsubPeriods: (() => void) | undefined;
-    let unsubTx: (() => void) | undefined;
-    let unsubBudgets: (() => void) | undefined;
-    let unsubTags: (() => void) | undefined;
-    let unsubCats: (() => void) | undefined;
 
+    setProfileLoaded(false);
     setDataLoading(true);
     setPeriodsLoaded(false);
 
     (async () => {
       try {
-        const [ensured, cachedPhotos] = await Promise.all([
-          ensureUserProfile(firebaseUser),
-          getReceiptPhotosMap(firebaseUser.uid),
-        ]);
+        const ensured = await ensureUserProfile(firebaseUser);
         if (cancelled) return;
         setProfile(ensured);
-        setFirebaseReceiptPhotos(cachedPhotos);
+        setProfileLoaded(true);
 
         const onErr = (err: Error) => {
           if (!cancelled) setFatalError(err);
@@ -314,29 +325,13 @@ export default function App() {
         unsubProfile = subscribeUserProfile(
           firebaseUser.uid,
           (p) => {
-            if (p) setProfile(p);
+            if (p) {
+              setProfile(p);
+              setProfileLoaded(true);
+            }
           },
           onErr
         );
-        unsubPeriods = subscribePeriods(
-          firebaseUser.uid,
-          (list) => {
-            setPeriods(list);
-            setPeriodsLoaded(true);
-          },
-          onErr
-        );
-        unsubTx = subscribeTransactions(
-          firebaseUser.uid,
-          (list) => {
-            setTransactions(list);
-            setDataLoading(false);
-          },
-          onErr
-        );
-        unsubBudgets = subscribeBudgets(firebaseUser.uid, setBudgets, onErr);
-        unsubTags = subscribeTags(firebaseUser.uid, setUserTags, onErr);
-        unsubCats = subscribeCategories(firebaseUser.uid, setCustomCategories, onErr);
       } catch (err) {
         if (!cancelled) {
           setFatalError(err instanceof Error ? err : new Error(String(err)));
@@ -347,13 +342,87 @@ export default function App() {
     return () => {
       cancelled = true;
       unsubProfile?.();
+    };
+  }, [authReady, sessionMode, firebaseUser]);
+
+  // Step 2: Subscribe to private financial collections ONLY once the user is approved by admin
+  useEffect(() => {
+    if (!authReady || sessionMode !== 'firebase' || !firebaseUser || !isFirebaseApproved) {
+      if (sessionMode === 'firebase') {
+        setPeriods([]);
+        setTransactions([]);
+        setBudgets([]);
+        setUserTags([]);
+        setCustomCategories([]);
+        setPeriodsLoaded(false);
+        setDataLoading(false);
+      }
+      return;
+    }
+
+    let cancelled = false;
+    let unsubPeriods: (() => void) | undefined;
+    let unsubTx: (() => void) | undefined;
+    let unsubBudgets: (() => void) | undefined;
+    let unsubTags: (() => void) | undefined;
+    let unsubCats: (() => void) | undefined;
+
+    setDataLoading(true);
+    setPeriodsLoaded(false);
+
+    const onErr = (err: Error) => {
+      if (!cancelled) setFatalError(err);
+    };
+
+    getReceiptPhotosMap(firebaseUser.uid)
+      .then((cachedPhotos) => {
+        if (!cancelled) setFirebaseReceiptPhotos(cachedPhotos);
+      })
+      .catch(() => {
+        // optional local photo cache
+      });
+
+    unsubPeriods = subscribePeriods(
+      firebaseUser.uid,
+      (list) => {
+        setPeriods(list);
+        setPeriodsLoaded(true);
+      },
+      onErr
+    );
+    unsubTx = subscribeTransactions(
+      firebaseUser.uid,
+      (list) => {
+        setTransactions(list);
+        setDataLoading(false);
+      },
+      onErr
+    );
+    unsubBudgets = subscribeBudgets(firebaseUser.uid, setBudgets, onErr);
+    unsubTags = subscribeTags(firebaseUser.uid, setUserTags, onErr);
+    unsubCats = subscribeCategories(firebaseUser.uid, setCustomCategories, onErr);
+
+    return () => {
+      cancelled = true;
       unsubPeriods?.();
       unsubTx?.();
       unsubBudgets?.();
       unsubTags?.();
       unsubCats?.();
     };
-  }, [authReady, sessionMode, firebaseUser]);
+  }, [authReady, sessionMode, firebaseUser, isFirebaseApproved]);
+
+  // Step 3: If logged in as Firebase Admin, subscribe to registered accounts for live authorization
+  useEffect(() => {
+    if (!authReady || sessionMode !== 'firebase' || !firebaseUser || !isFirebaseAdmin) {
+      setFirebaseUsers([]);
+      return;
+    }
+    const unsub = subscribeAllUsers(setFirebaseUsers, () => {
+      // Ignore transient listener errors while role settles
+    });
+    return () => unsub();
+  }, [authReady, sessionMode, firebaseUser, isFirebaseAdmin]);
 
   // Keep selectedPeriodId synced with active period
   useEffect(() => {
@@ -386,6 +455,7 @@ export default function App() {
       await logoutLocalAccount();
       setLocalUser(null);
       setProfile(null);
+      setProfileLoaded(false);
       setPeriods([]);
       setTransactions([]);
       setBudgets([]);
@@ -397,7 +467,16 @@ export default function App() {
     }
   };
 
-  const isAdmin = sessionMode === 'local' && Boolean(localUser?.isAdmin);
+  const isAdmin =
+    (sessionMode === 'local' && Boolean(localUser?.isAdmin)) || isFirebaseAdmin;
+
+  const pendingUsersCount = useMemo(
+    () =>
+      sessionMode === 'firebase' && isFirebaseAdmin
+        ? firebaseUsers.filter((u) => (u.approvalStatus || 'pending') === 'pending').length
+        : 0,
+    [sessionMode, isFirebaseAdmin, firebaseUsers]
+  );
 
   const navItems = useMemo(
     () =>
@@ -845,6 +924,18 @@ export default function App() {
     return <AuthScreen onLocalAuthSuccess={handleLocalAuthSuccess} />;
   }
 
+  if (sessionMode === 'firebase' && !profileLoaded) {
+    return (
+      <div className="min-h-screen bg-slate-50 flex items-center justify-center">
+        <div className="text-sm text-slate-500">Verificando autorización de cuenta...</div>
+      </div>
+    );
+  }
+
+  if (sessionMode === 'firebase' && profile && !isFirebaseApproved) {
+    return <PendingApprovalScreen profile={profile} onSignOut={handleSignOut} />;
+  }
+
   // Mandatory Period Setup before starting when user has 0 periods configured
   if (periodsLoaded && periods.length === 0) {
     return (
@@ -885,7 +976,16 @@ export default function App() {
                 }`}
               >
                 <Icon className="w-4 h-4 shrink-0" />
-                <span>{item.label}</span>
+                <span className="flex-1 text-left">{item.label}</span>
+                {item.id === 'users' && pendingUsersCount > 0 && (
+                  <span
+                    className={`px-1.5 py-0.5 text-[11px] font-mono-num font-semibold rounded ${
+                      active ? 'bg-amber-400 text-slate-950' : 'bg-amber-100 text-amber-800'
+                    }`}
+                  >
+                    {pendingUsersCount}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -980,7 +1080,16 @@ export default function App() {
                     }`}
                   >
                     <Icon className="w-4 h-4 shrink-0" />
-                    <span>{item.label}</span>
+                    <span className="flex-1 text-left">{item.label}</span>
+                    {item.id === 'users' && pendingUsersCount > 0 && (
+                      <span
+                        className={`px-1.5 py-0.5 text-[11px] font-mono-num font-semibold rounded ${
+                          active ? 'bg-amber-400 text-slate-950' : 'bg-amber-100 text-amber-800'
+                        }`}
+                      >
+                        {pendingUsersCount}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -1042,9 +1151,12 @@ export default function App() {
               type="button"
               onClick={() => setMobileMenuOpen(true)}
               aria-label="Abrir navegación"
-              className="lg:hidden p-2 -ml-2 rounded-lg text-slate-600 hover:bg-slate-100 cursor-pointer"
+              className="relative lg:hidden p-2 -ml-2 rounded-lg text-slate-600 hover:bg-slate-100 cursor-pointer"
             >
               <Menu className="w-5 h-5" />
+              {pendingUsersCount > 0 && (
+                <span className="absolute top-1.5 right-1.5 w-2 h-2 rounded-full bg-amber-500 ring-2 ring-white" />
+              )}
             </button>
             <div className="flex items-center gap-2 text-sm truncate">
               <span className="text-slate-400 hidden sm:inline truncate max-w-[240px]" title={reportTitle}>
@@ -1239,9 +1351,17 @@ export default function App() {
             />
           )}
 
-          {activeTab === 'users' && isAdmin && localUser && (
+          {activeTab === 'users' && isAdmin && sessionMode === 'local' && localUser && (
             <AdminUsersView
               currentAdminUid={localUser.uid}
+              onNotify={showToast}
+            />
+          )}
+
+          {activeTab === 'users' && isAdmin && sessionMode === 'firebase' && firebaseUser && (
+            <FirebaseAdminUsersView
+              currentAdminUid={firebaseUser.uid}
+              users={firebaseUsers}
               onNotify={showToast}
             />
           )}

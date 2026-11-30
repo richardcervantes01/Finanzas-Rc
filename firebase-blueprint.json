@@ -28,6 +28,18 @@
         "monthlyIncomeGoal": {
           "type": "number"
         },
+        "role": {
+          "type": "string",
+          "enum": ["admin", "user"]
+        },
+        "approvalStatus": {
+          "type": "string",
+          "enum": ["pending", "approved", "rejected"]
+        },
+        "approvedBy": {
+          "type": "string",
+          "maxLength": 128
+        },
         "createdAt": {
           "type": "string",
           "format": "date-time"
@@ -37,7 +49,25 @@
           "format": "date-time"
         }
       },
-      "required": ["uid", "displayName", "email", "currency", "monthlyIncomeGoal", "createdAt", "updatedAt"]
+      "required": ["uid", "displayName", "email", "currency", "monthlyIncomeGoal", "role", "approvalStatus", "approvedBy", "createdAt", "updatedAt"]
+    },
+    "AdminBootstrap": {
+      "title": "AdminBootstrap",
+      "description": "Immutable singleton lock identifying the initial administrator UID.",
+      "type": "object",
+      "properties": {
+        "adminUid": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["adminUid", "createdAt"]
     },
     "Period": {
       "title": "Period",
@@ -334,9 +364,13 @@
     }
   },
   "firestore": {
+    "/appConfig/adminBootstrap": {
+      "schema": { "$ref": "#/entities/AdminBootstrap" },
+      "description": "Immutable singleton document locking the primary administrator UID."
+    },
     "/users/{userId}": {
       "schema": { "$ref": "#/entities/UserProfile" },
-      "description": "Private user financial profile and workspace settings (owner-only)."
+      "description": "User profile, approval status, and workspace settings (owner read/update preferences; admin read/update approval status)."
     },
     "/users/{userId}/periods/{periodId}": {
       "schema": { "$ref": "#/entities/Period" },

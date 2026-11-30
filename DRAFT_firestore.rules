@@ -16,6 +16,10 @@ service cloud.firestore {
       return id is string && (id.size() == 0 || (id.size() <= 64 && id.matches('^[a-zA-Z0-9_\\-]+$')));
     }
 
+    function isOptionalUid(id) {
+      return id is string && (id.size() == 0 || (id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$')));
+    }
+
     function incoming() {
       return request.resource.data;
     }
@@ -32,8 +36,44 @@ service cloud.firestore {
       return isSignedIn() && request.auth.uid == userId;
     }
 
-    function userDocExists(userId) {
-      return exists(/databases/$(database)/documents/users/$(userId));
+    function isPrimaryOwnerEmail() {
+      return isSignedIn()
+        && request.auth.token.email is string
+        && request.auth.token.email == 'richardcervantes01@gmail.com';
+    }
+
+    function isBootstrapAdmin() {
+      return isSignedIn()
+        && exists(/databases/$(database)/documents/appConfig/adminBootstrap)
+        && get(/databases/$(database)/documents/appConfig/adminBootstrap).data.adminUid == request.auth.uid;
+    }
+
+    function isAdminBootstrapEligible() {
+      return isPrimaryOwnerEmail() || isBootstrapAdmin();
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        isPrimaryOwnerEmail()
+        || isBootstrapAdmin()
+        || (
+          exists(/databases/$(database)/documents/users/$(request.auth.uid))
+          && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin'
+          && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.approvalStatus == 'approved'
+        )
+      );
+    }
+
+    function isApprovedUser(userId) {
+      return exists(/databases/$(database)/documents/users/$(userId))
+        && (
+          get(/databases/$(database)/documents/users/$(userId)).data.approvalStatus == 'approved'
+          || get(/databases/$(database)/documents/users/$(userId)).data.role == 'admin'
+        );
+    }
+
+    function isApprovedOwner(userId) {
+      return isOwner(userId) && isApprovedUser(userId);
     }
 
     function isValidColor(color) {
@@ -72,17 +112,41 @@ service cloud.firestore {
         && (tags.size() == 0 || (tags[0] is string && tags[0].size() >= 1 && tags[0].size() <= 32));
     }
 
+    function isValidRole(role) {
+      return role is string && role.size() <= 16 && role in ['admin', 'user'];
+    }
+
+    function isValidApprovalStatus(status) {
+      return status is string && status.size() <= 16 && status in ['pending', 'approved', 'rejected'];
+    }
+
     // --- Validation Blueprints ---
+    function isValidAdminBootstrap(data) {
+      return data.keys().hasAll(['adminUid', 'createdAt'])
+        && data.keys().hasOnly(['adminUid', 'createdAt'])
+        && isValidId(data.adminUid)
+        && data.adminUid == request.auth.uid
+        && data.createdAt is timestamp;
+    }
+
     function isValidUserProfile(data, userId) {
-      return data.keys().hasAll(['uid', 'displayName', 'email', 'currency', 'monthlyIncomeGoal', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['uid', 'displayName', 'email', 'currency', 'monthlyIncomeGoal', 'createdAt', 'updatedAt'])
+      return data.keys().hasAll([
+          'uid', 'displayName', 'email', 'currency', 'monthlyIncomeGoal',
+          'role', 'approvalStatus', 'approvedBy', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'currency', 'monthlyIncomeGoal',
+          'role', 'approvalStatus', 'approvedBy', 'createdAt', 'updatedAt'
+        ])
         && isValidId(data.uid)
         && data.uid == userId
-        && data.uid == request.auth.uid
         && data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80
         && data.email is string && data.email.size() >= 3 && data.email.size() <= 160
         && isValidCurrency(data.currency)
         && data.monthlyIncomeGoal is number && data.monthlyIncomeGoal >= 0 && data.monthlyIncomeGoal <= 999999999
+        && isValidRole(data.role)
+        && isValidApprovalStatus(data.approvalStatus)
+        && isOptionalUid(data.approvedBy)
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -186,52 +250,104 @@ service cloud.firestore {
         && data.updatedAt is timestamp;
     }
 
+    // --- Admin Bootstrap Lock (immutable once first admin claims it) ---
+    match /appConfig/adminBootstrap {
+      allow list: if false;
+      allow get: if isSignedIn();
+      allow create: if isSignedIn()
+        && !exists(/databases/$(database)/documents/appConfig/adminBootstrap)
+        && isValidAdminBootstrap(incoming())
+        && incoming().createdAt == request.time;
+      allow update, delete: if false;
+    }
+
     // --- Collection Rules ---
     match /users/{userId} {
-      allow list: if false;
+      // Only administrators can list user accounts for authorization management
+      allow list: if isAdmin();
 
-      allow get: if isOwner(userId)
-        && isValidId(userId)
-        && (resource == null || existing().uid == request.auth.uid);
+      allow get: if isValidId(userId) && (
+        (isOwner(userId) && (resource == null || existing().uid == request.auth.uid))
+        || isAdmin()
+      );
 
+      // New accounts must start as role='user' and approvalStatus='pending'
+      // unless created by the verified primary/bootstrap administrator
       allow create: if isOwner(userId)
         && isValidId(userId)
         && isValidUserProfile(incoming(), userId)
+        && incoming().uid == request.auth.uid
         && incoming().createdAt == request.time
-        && incoming().updatedAt == request.time;
+        && incoming().updatedAt == request.time
+        && (
+          (incoming().role == 'user' && incoming().approvalStatus == 'pending' && incoming().approvedBy == '')
+          || (isAdminBootstrapEligible() && incoming().role == 'admin' && incoming().approvalStatus == 'approved' && incoming().approvedBy == request.auth.uid)
+        );
 
-      allow update: if isOwner(userId)
-        && isValidId(userId)
+      allow update: if isValidId(userId)
         && isValidUserProfile(incoming(), userId)
         && incoming().uid == existing().uid
+        && incoming().email == existing().email
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
         && (
-          incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'currency', 'monthlyIncomeGoal', 'updatedAt'])
+          // Tier 1: Owner updates own workspace preferences only (cannot change role or approvalStatus)
+          (
+            isOwner(userId)
+            && incoming().role == existing().role
+            && incoming().approvalStatus == existing().approvalStatus
+            && incoming().approvedBy == existing().approvedBy
+            && incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'currency', 'monthlyIncomeGoal', 'updatedAt'])
+          )
+          // Tier 2: Admin approves, revokes, or updates role of another user (cannot self-demote)
+          || (
+            isAdmin()
+            && userId != request.auth.uid
+            && incoming().displayName == existing().displayName
+            && incoming().currency == existing().currency
+            && incoming().monthlyIncomeGoal == existing().monthlyIncomeGoal
+            && incoming().approvedBy == request.auth.uid
+            && incoming().diff(existing()).affectedKeys().hasOnly(['approvalStatus', 'role', 'approvedBy', 'updatedAt'])
+          )
+          // Tier 3: One-time migration for legacy profile created before RBAC fields existed
+          || (
+            isOwner(userId)
+            && !('role' in existing())
+            && !('approvalStatus' in existing())
+            && incoming().displayName == existing().displayName
+            && incoming().currency == existing().currency
+            && incoming().monthlyIncomeGoal == existing().monthlyIncomeGoal
+            && incoming().diff(existing()).affectedKeys().hasOnly(['role', 'approvalStatus', 'approvedBy', 'updatedAt'])
+            && (
+              (isAdminBootstrapEligible() && incoming().role == 'admin' && incoming().approvalStatus == 'approved' && incoming().approvedBy == request.auth.uid)
+              || (incoming().role == 'user' && incoming().approvalStatus == 'pending' && incoming().approvedBy == '')
+            )
+          )
         );
 
-      allow delete: if isOwner(userId)
+      // Prevent rejected/pending users from self-deleting their profile to reset status; only admin can delete other profiles
+      allow delete: if isAdmin()
         && isValidId(userId)
-        && existing().uid == request.auth.uid;
+        && userId != request.auth.uid;
 
+      // Subcollections: strictly private to the APPROVED owner (admins cannot read another user's finances)
       match /periods/{periodId} {
-        allow list: if isOwner(userId)
+        allow list: if isApprovedOwner(userId)
           && existing().userId == request.auth.uid;
 
-        allow get: if isOwner(userId)
+        allow get: if isApprovedOwner(userId)
           && isValidId(userId)
           && isValidId(periodId)
           && (resource == null || existing().userId == request.auth.uid);
 
-        allow create: if isOwner(userId)
+        allow create: if isApprovedOwner(userId)
           && isValidId(userId)
           && isValidId(periodId)
           && isValidPeriod(incoming(), userId)
           && incoming().createdAt == request.time
-          && incoming().updatedAt == request.time
-          && userDocExists(userId);
+          && incoming().updatedAt == request.time;
 
-        allow update: if isOwner(userId)
+        allow update: if isApprovedOwner(userId)
           && isValidId(userId)
           && isValidId(periodId)
           && isValidPeriod(incoming(), userId)
@@ -241,34 +357,31 @@ service cloud.firestore {
           && (
             incoming().diff(existing()).affectedKeys().hasOnly(['name', 'startDate', 'endDate', 'isActive', 'notes', 'updatedAt']) ||
             incoming().diff(existing()).affectedKeys().hasOnly(['isActive', 'updatedAt'])
-          )
-          && userDocExists(userId);
+          );
 
-        allow delete: if isOwner(userId)
+        allow delete: if isApprovedOwner(userId)
           && isValidId(userId)
           && isValidId(periodId)
-          && existing().userId == request.auth.uid
-          && userDocExists(userId);
+          && existing().userId == request.auth.uid;
       }
 
       match /transactions/{transactionId} {
-        allow list: if isOwner(userId)
+        allow list: if isApprovedOwner(userId)
           && existing().userId == request.auth.uid;
 
-        allow get: if isOwner(userId)
+        allow get: if isApprovedOwner(userId)
           && isValidId(userId)
           && isValidId(transactionId)
           && (resource == null || existing().userId == request.auth.uid);
 
-        allow create: if isOwner(userId)
+        allow create: if isApprovedOwner(userId)
           && isValidId(userId)
           && isValidId(transactionId)
           && isValidTransaction(incoming(), userId)
           && incoming().createdAt == request.time
-          && incoming().updatedAt == request.time
-          && userDocExists(userId);
+          && incoming().updatedAt == request.time;
 
-        allow update: if isOwner(userId)
+        allow update: if isApprovedOwner(userId)
           && isValidId(userId)
           && isValidId(transactionId)
           && isValidTransaction(incoming(), userId)
@@ -282,34 +395,31 @@ service cloud.firestore {
               'status', 'isRecurring', 'updatedAt'
             ]) ||
             incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])
-          )
-          && userDocExists(userId);
+          );
 
-        allow delete: if isOwner(userId)
+        allow delete: if isApprovedOwner(userId)
           && isValidId(userId)
           && isValidId(transactionId)
-          && existing().userId == request.auth.uid
-          && userDocExists(userId);
+          && existing().userId == request.auth.uid;
       }
 
       match /budgets/{budgetId} {
-        allow list: if isOwner(userId)
+        allow list: if isApprovedOwner(userId)
           && existing().userId == request.auth.uid;
 
-        allow get: if isOwner(userId)
+        allow get: if isApprovedOwner(userId)
           && isValidId(userId)
           && isValidId(budgetId)
           && (resource == null || existing().userId == request.auth.uid);
 
-        allow create: if isOwner(userId)
+        allow create: if isApprovedOwner(userId)
           && isValidId(userId)
           && isValidId(budgetId)
           && isValidBudget(incoming(), userId)
           && incoming().createdAt == request.time
-          && incoming().updatedAt == request.time
-          && userDocExists(userId);
+          && incoming().updatedAt == request.time;
 
-        allow update: if isOwner(userId)
+        allow update: if isApprovedOwner(userId)
           && isValidId(userId)
           && isValidId(budgetId)
           && isValidBudget(incoming(), userId)
@@ -321,34 +431,31 @@ service cloud.firestore {
               'periodId', 'categoryId', 'categoryName', 'month', 'limitAmount',
               'alertThreshold', 'color', 'notes', 'updatedAt'
             ])
-          )
-          && userDocExists(userId);
+          );
 
-        allow delete: if isOwner(userId)
+        allow delete: if isApprovedOwner(userId)
           && isValidId(userId)
           && isValidId(budgetId)
-          && existing().userId == request.auth.uid
-          && userDocExists(userId);
+          && existing().userId == request.auth.uid;
       }
 
       match /tags/{tagId} {
-        allow list: if isOwner(userId)
+        allow list: if isApprovedOwner(userId)
           && existing().userId == request.auth.uid;
 
-        allow get: if isOwner(userId)
+        allow get: if isApprovedOwner(userId)
           && isValidId(userId)
           && isValidId(tagId)
           && (resource == null || existing().userId == request.auth.uid);
 
-        allow create: if isOwner(userId)
+        allow create: if isApprovedOwner(userId)
           && isValidId(userId)
           && isValidId(tagId)
           && isValidTag(incoming(), userId)
           && incoming().createdAt == request.time
-          && incoming().updatedAt == request.time
-          && userDocExists(userId);
+          && incoming().updatedAt == request.time;
 
-        allow update: if isOwner(userId)
+        allow update: if isApprovedOwner(userId)
           && isValidId(userId)
           && isValidId(tagId)
           && isValidTag(incoming(), userId)
@@ -357,34 +464,31 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && (
             incoming().diff(existing()).affectedKeys().hasOnly(['name', 'color', 'description', 'updatedAt'])
-          )
-          && userDocExists(userId);
+          );
 
-        allow delete: if isOwner(userId)
+        allow delete: if isApprovedOwner(userId)
           && isValidId(userId)
           && isValidId(tagId)
-          && existing().userId == request.auth.uid
-          && userDocExists(userId);
+          && existing().userId == request.auth.uid;
       }
 
       match /categories/{categoryId} {
-        allow list: if isOwner(userId)
+        allow list: if isApprovedOwner(userId)
           && existing().userId == request.auth.uid;
 
-        allow get: if isOwner(userId)
+        allow get: if isApprovedOwner(userId)
           && isValidId(userId)
           && isValidId(categoryId)
           && (resource == null || existing().userId == request.auth.uid);
 
-        allow create: if isOwner(userId)
+        allow create: if isApprovedOwner(userId)
           && isValidId(userId)
           && isValidId(categoryId)
           && isValidCategory(incoming(), userId)
           && incoming().createdAt == request.time
-          && incoming().updatedAt == request.time
-          && userDocExists(userId);
+          && incoming().updatedAt == request.time;
 
-        allow update: if isOwner(userId)
+        allow update: if isApprovedOwner(userId)
           && isValidId(userId)
           && isValidId(categoryId)
           && isValidCategory(incoming(), userId)
@@ -393,14 +497,12 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && (
             incoming().diff(existing()).affectedKeys().hasOnly(['name', 'type', 'color', 'updatedAt'])
-          )
-          && userDocExists(userId);
+          );
 
-        allow delete: if isOwner(userId)
+        allow delete: if isApprovedOwner(userId)
           && isValidId(userId)
           && isValidId(categoryId)
-          && existing().userId == request.auth.uid
-          && userDocExists(userId);
+          && existing().userId == request.auth.uid;
       }
     }
   }
