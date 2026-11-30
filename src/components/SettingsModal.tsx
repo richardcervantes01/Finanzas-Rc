@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { sendPasswordResetEmail } from 'firebase/auth';
-import { CheckCircle2, KeyRound, X } from 'lucide-react';
+import { CheckCircle2, Cloud, KeyRound, X } from 'lucide-react';
 import { auth } from '../lib/firebase';
 import { changeLocalPassword } from '../lib/localApi';
 import { CURRENCIES, CurrencyCode, LIMITS, UserProfile } from '../types/finance';
@@ -272,20 +272,30 @@ export function SettingsModal({
                   </div>
                 )}
               </>
-            ) : resetSent ? (
-              <div className="flex items-center gap-2 text-xs text-emerald-700">
-                <CheckCircle2 className="w-4 h-4" />
-                <span>Enviamos un correo para cambiar tu contraseña.</span>
-              </div>
             ) : (
-              <button
-                type="button"
-                onClick={handleFirebaseReset}
-                className="inline-flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
-              >
-                <KeyRound className="w-3.5 h-3.5" />
-                Enviar enlace para cambiar contraseña
-              </button>
+              <div className="space-y-2.5">
+                <div className="flex items-start gap-2.5 p-3 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900 leading-relaxed">
+                  <Cloud className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
+                  <span>
+                    Sincronizado en tiempo real con Firebase Firestore usando correo y contraseña.
+                  </span>
+                </div>
+                {resetSent ? (
+                  <div className="flex items-center gap-2 text-xs text-emerald-700">
+                    <CheckCircle2 className="w-4 h-4" />
+                    <span>Enviamos un correo para cambiar tu contraseña.</span>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={handleFirebaseReset}
+                    className="inline-flex items-center gap-2 px-3 py-2 text-xs font-medium text-slate-700 border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
+                  >
+                    <KeyRound className="w-3.5 h-3.5" />
+                    Enviar enlace para cambiar contraseña
+                  </button>
+                )}
+              </div>
             )}
           </div>
 

@@ -7,6 +7,11 @@
     --font-mono: 'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
   }
 
+  html {
+    -webkit-text-size-adjust: 100%;
+    text-size-adjust: 100%;
+  }
+
   body {
     font-family: var(--font-sans);
     background-color: #f8fafc;
@@ -20,6 +25,46 @@
   .font-mono-num {
     font-family: var(--font-mono);
     font-variant-numeric: tabular-nums;
+  }
+}
+
+/* Improved legibility and touch targets on Android & smartphone screens */
+@media (max-width: 767px) {
+  :root {
+    --text-xs: 0.9375rem;
+    --text-xs--line-height: 1.4;
+    --text-sm: 1rem;
+    --text-sm--line-height: 1.45;
+    --text-base: 1.0625rem;
+    --text-base--line-height: 1.5;
+    --text-lg: 1.25rem;
+    --text-lg--line-height: 1.35;
+    --text-xl: 1.375rem;
+    --text-xl--line-height: 1.3;
+    --text-2xl: 1.625rem;
+    --text-2xl--line-height: 1.25;
+  }
+
+  body {
+    font-size: 16px;
+  }
+
+  .text-\[11px\],
+  .text-\[10px\] {
+    font-size: 0.8125rem;
+    line-height: 1.35;
+  }
+
+  input:not([type="checkbox"]):not([type="radio"]),
+  select,
+  textarea {
+    font-size: 16px;
+    min-height: 44px;
+  }
+
+  .mobile-nav-label {
+    font-size: 12px;
+    line-height: 1.15;
   }
 }
 

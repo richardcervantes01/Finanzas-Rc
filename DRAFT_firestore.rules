@@ -28,12 +28,8 @@ service cloud.firestore {
       return request.auth != null;
     }
 
-    function isVerified() {
-      return isSignedIn() && request.auth.token.email_verified == true;
-    }
-
-    function isVerifiedOwner(userId) {
-      return isVerified() && request.auth.uid == userId;
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
     }
 
     function userDocExists(userId) {
@@ -194,17 +190,17 @@ service cloud.firestore {
     match /users/{userId} {
       allow list: if false;
 
-      allow get: if isVerifiedOwner(userId)
+      allow get: if isOwner(userId)
         && isValidId(userId)
         && (resource == null || existing().uid == request.auth.uid);
 
-      allow create: if isVerifiedOwner(userId)
+      allow create: if isOwner(userId)
         && isValidId(userId)
         && isValidUserProfile(incoming(), userId)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
 
-      allow update: if isVerifiedOwner(userId)
+      allow update: if isOwner(userId)
         && isValidId(userId)
         && isValidUserProfile(incoming(), userId)
         && incoming().uid == existing().uid
@@ -214,20 +210,20 @@ service cloud.firestore {
           incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'currency', 'monthlyIncomeGoal', 'updatedAt'])
         );
 
-      allow delete: if isVerifiedOwner(userId)
+      allow delete: if isOwner(userId)
         && isValidId(userId)
         && existing().uid == request.auth.uid;
 
       match /periods/{periodId} {
-        allow list: if isVerifiedOwner(userId)
+        allow list: if isOwner(userId)
           && existing().userId == request.auth.uid;
 
-        allow get: if isVerifiedOwner(userId)
+        allow get: if isOwner(userId)
           && isValidId(userId)
           && isValidId(periodId)
           && (resource == null || existing().userId == request.auth.uid);
 
-        allow create: if isVerifiedOwner(userId)
+        allow create: if isOwner(userId)
           && isValidId(userId)
           && isValidId(periodId)
           && isValidPeriod(incoming(), userId)
@@ -235,7 +231,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && userDocExists(userId);
 
-        allow update: if isVerifiedOwner(userId)
+        allow update: if isOwner(userId)
           && isValidId(userId)
           && isValidId(periodId)
           && isValidPeriod(incoming(), userId)
@@ -248,7 +244,7 @@ service cloud.firestore {
           )
           && userDocExists(userId);
 
-        allow delete: if isVerifiedOwner(userId)
+        allow delete: if isOwner(userId)
           && isValidId(userId)
           && isValidId(periodId)
           && existing().userId == request.auth.uid
@@ -256,15 +252,15 @@ service cloud.firestore {
       }
 
       match /transactions/{transactionId} {
-        allow list: if isVerifiedOwner(userId)
+        allow list: if isOwner(userId)
           && existing().userId == request.auth.uid;
 
-        allow get: if isVerifiedOwner(userId)
+        allow get: if isOwner(userId)
           && isValidId(userId)
           && isValidId(transactionId)
           && (resource == null || existing().userId == request.auth.uid);
 
-        allow create: if isVerifiedOwner(userId)
+        allow create: if isOwner(userId)
           && isValidId(userId)
           && isValidId(transactionId)
           && isValidTransaction(incoming(), userId)
@@ -272,7 +268,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && userDocExists(userId);
 
-        allow update: if isVerifiedOwner(userId)
+        allow update: if isOwner(userId)
           && isValidId(userId)
           && isValidId(transactionId)
           && isValidTransaction(incoming(), userId)
@@ -289,7 +285,7 @@ service cloud.firestore {
           )
           && userDocExists(userId);
 
-        allow delete: if isVerifiedOwner(userId)
+        allow delete: if isOwner(userId)
           && isValidId(userId)
           && isValidId(transactionId)
           && existing().userId == request.auth.uid
@@ -297,15 +293,15 @@ service cloud.firestore {
       }
 
       match /budgets/{budgetId} {
-        allow list: if isVerifiedOwner(userId)
+        allow list: if isOwner(userId)
           && existing().userId == request.auth.uid;
 
-        allow get: if isVerifiedOwner(userId)
+        allow get: if isOwner(userId)
           && isValidId(userId)
           && isValidId(budgetId)
           && (resource == null || existing().userId == request.auth.uid);
 
-        allow create: if isVerifiedOwner(userId)
+        allow create: if isOwner(userId)
           && isValidId(userId)
           && isValidId(budgetId)
           && isValidBudget(incoming(), userId)
@@ -313,7 +309,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && userDocExists(userId);
 
-        allow update: if isVerifiedOwner(userId)
+        allow update: if isOwner(userId)
           && isValidId(userId)
           && isValidId(budgetId)
           && isValidBudget(incoming(), userId)
@@ -328,7 +324,7 @@ service cloud.firestore {
           )
           && userDocExists(userId);
 
-        allow delete: if isVerifiedOwner(userId)
+        allow delete: if isOwner(userId)
           && isValidId(userId)
           && isValidId(budgetId)
           && existing().userId == request.auth.uid
@@ -336,15 +332,15 @@ service cloud.firestore {
       }
 
       match /tags/{tagId} {
-        allow list: if isVerifiedOwner(userId)
+        allow list: if isOwner(userId)
           && existing().userId == request.auth.uid;
 
-        allow get: if isVerifiedOwner(userId)
+        allow get: if isOwner(userId)
           && isValidId(userId)
           && isValidId(tagId)
           && (resource == null || existing().userId == request.auth.uid);
 
-        allow create: if isVerifiedOwner(userId)
+        allow create: if isOwner(userId)
           && isValidId(userId)
           && isValidId(tagId)
           && isValidTag(incoming(), userId)
@@ -352,7 +348,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && userDocExists(userId);
 
-        allow update: if isVerifiedOwner(userId)
+        allow update: if isOwner(userId)
           && isValidId(userId)
           && isValidId(tagId)
           && isValidTag(incoming(), userId)
@@ -364,7 +360,7 @@ service cloud.firestore {
           )
           && userDocExists(userId);
 
-        allow delete: if isVerifiedOwner(userId)
+        allow delete: if isOwner(userId)
           && isValidId(userId)
           && isValidId(tagId)
           && existing().userId == request.auth.uid
@@ -372,15 +368,15 @@ service cloud.firestore {
       }
 
       match /categories/{categoryId} {
-        allow list: if isVerifiedOwner(userId)
+        allow list: if isOwner(userId)
           && existing().userId == request.auth.uid;
 
-        allow get: if isVerifiedOwner(userId)
+        allow get: if isOwner(userId)
           && isValidId(userId)
           && isValidId(categoryId)
           && (resource == null || existing().userId == request.auth.uid);
 
-        allow create: if isVerifiedOwner(userId)
+        allow create: if isOwner(userId)
           && isValidId(userId)
           && isValidId(categoryId)
           && isValidCategory(incoming(), userId)
@@ -388,7 +384,7 @@ service cloud.firestore {
           && incoming().updatedAt == request.time
           && userDocExists(userId);
 
-        allow update: if isVerifiedOwner(userId)
+        allow update: if isOwner(userId)
           && isValidId(userId)
           && isValidId(categoryId)
           && isValidCategory(incoming(), userId)
@@ -400,7 +396,7 @@ service cloud.firestore {
           )
           && userDocExists(userId);
 
-        allow delete: if isVerifiedOwner(userId)
+        allow delete: if isOwner(userId)
           && isValidId(userId)
           && isValidId(categoryId)
           && existing().userId == request.auth.uid

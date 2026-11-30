@@ -3,10 +3,12 @@ import { onAuthStateChanged, signOut, User } from 'firebase/auth';
 import {
   ArrowLeftRight,
   Calendar,
+  Cloud,
   Edit3,
   Eye,
   EyeOff,
   FileBarChart2,
+  HardDrive,
   LayoutDashboard,
   ListChecks,
   LogOut,
@@ -20,6 +22,11 @@ import {
   X,
 } from 'lucide-react';
 import { auth } from './lib/firebase';
+import {
+  deleteReceiptPhotoLocal,
+  getReceiptPhotosMap,
+  saveReceiptPhotoLocal,
+} from './lib/receiptPhotoCache';
 import {
   BudgetInput,
   PeriodInput,
@@ -128,7 +135,6 @@ export default function App() {
   const [firebaseUser, setFirebaseUser] = useState<User | null>(null);
   const [localUser, setLocalUser] = useState<LocalUser | null>(null);
   const [authReady, setAuthReady] = useState(false);
-  const [emailVerifiedFlag, setEmailVerifiedFlag] = useState(false);
 
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [periods, setPeriods] = useState<Period[]>([]);
@@ -136,6 +142,7 @@ export default function App() {
   const [budgets, setBudgets] = useState<Budget[]>([]);
   const [userTags, setUserTags] = useState<TagItem[]>([]);
   const [customCategories, setCustomCategories] = useState<CategoryItem[]>([]);
+  const [firebaseReceiptPhotos, setFirebaseReceiptPhotos] = useState<Record<string, string>>({});
   const [dataLoading, setDataLoading] = useState(true);
   const [periodsLoaded, setPeriodsLoaded] = useState(false);
   const [fatalError, setFatalError] = useState<Error | null>(null);
@@ -164,7 +171,7 @@ export default function App() {
 
   const sessionMode: 'local' | 'firebase' | null = localUser
     ? 'local'
-    : firebaseUser && emailVerifiedFlag
+    : firebaseUser
     ? 'firebase'
     : null;
 
@@ -197,7 +204,6 @@ export default function App() {
           settled = true;
           clearTimeout(safetyTimer);
           setFirebaseUser(nextUser);
-          setEmailVerifiedFlag(Boolean(nextUser?.emailVerified));
           setAuthReady(true);
           if (!nextUser && !localUser) {
             setProfile(null);
@@ -206,6 +212,7 @@ export default function App() {
             setBudgets([]);
             setUserTags([]);
             setCustomCategories([]);
+            setFirebaseReceiptPhotos({});
             setPeriodsLoaded(false);
             setDataLoading(false);
           }
@@ -229,13 +236,6 @@ export default function App() {
       unsub?.();
     };
   }, [localUser]);
-
-  const handleVerifiedRefresh = useCallback(async () => {
-    if (!auth.currentUser) return;
-    await auth.currentUser.reload();
-    await auth.currentUser.getIdToken(true);
-    setEmailVerifiedFlag(Boolean(auth.currentUser.emailVerified));
-  }, []);
 
   const applyWorkspaceSnapshot = useCallback((data: LocalWorkspaceData) => {
     setProfile(data.profile);
@@ -299,9 +299,13 @@ export default function App() {
 
     (async () => {
       try {
-        const ensured = await ensureUserProfile(firebaseUser);
+        const [ensured, cachedPhotos] = await Promise.all([
+          ensureUserProfile(firebaseUser),
+          getReceiptPhotosMap(firebaseUser.uid),
+        ]);
         if (cancelled) return;
         setProfile(ensured);
+        setFirebaseReceiptPhotos(cachedPhotos);
 
         const onErr = (err: Error) => {
           if (!cancelled) setFatalError(err);
@@ -415,9 +419,17 @@ export default function App() {
     [customCategories]
   );
 
+  const mergedTransactions = useMemo(() => {
+    if (sessionMode !== 'firebase') return transactions;
+    return transactions.map((t) => ({
+      ...t,
+      receiptPhoto: firebaseReceiptPhotos[t.id] || t.receiptPhoto || '',
+    }));
+  }, [sessionMode, transactions, firebaseReceiptPhotos]);
+
   const periodTransactions = useMemo(
-    () => transactions.filter((t) => isTxInPeriod(t, activePeriod)),
-    [transactions, activePeriod]
+    () => mergedTransactions.filter((t) => isTxInPeriod(t, activePeriod)),
+    [mergedTransactions, activePeriod]
   );
 
   const periodBudgets = useMemo(
@@ -537,9 +549,22 @@ export default function App() {
     if (!firebaseUser) return;
     if (editingId) {
       await updateTransaction(firebaseUser.uid, editingId, input);
+      const savedPhoto = await saveReceiptPhotoLocal(firebaseUser.uid, editingId, input.receiptPhoto);
+      setFirebaseReceiptPhotos((prev) => {
+        const next = { ...prev };
+        if (savedPhoto) next[editingId] = savedPhoto;
+        else delete next[editingId];
+        return next;
+      });
       showToast('Movimiento actualizado.');
     } else {
-      await createTransaction(firebaseUser.uid, input);
+      const newTxId = await createTransaction(firebaseUser.uid, input);
+      if (input.receiptPhoto) {
+        const savedPhoto = await saveReceiptPhotoLocal(firebaseUser.uid, newTxId, input.receiptPhoto);
+        if (savedPhoto) {
+          setFirebaseReceiptPhotos((prev) => ({ ...prev, [newTxId]: savedPhoto }));
+        }
+      }
       showToast(
         input.budgetName
           ? `Gasto descontado de «${input.budgetName}».`
@@ -590,6 +615,13 @@ export default function App() {
     }
     if (!firebaseUser) return;
     await deleteTransaction(firebaseUser.uid, txId);
+    await deleteReceiptPhotoLocal(firebaseUser.uid, txId);
+    setFirebaseReceiptPhotos((prev) => {
+      if (!(txId in prev)) return prev;
+      const next = { ...prev };
+      delete next[txId];
+      return next;
+    });
     showToast('Movimiento eliminado y saldo recalculado.');
   };
 
@@ -810,15 +842,6 @@ export default function App() {
   }
 
   if (!sessionMode) {
-    if (firebaseUser && !emailVerifiedFlag) {
-      return (
-        <AuthScreen
-          unverifiedUser={firebaseUser}
-          onVerifiedRefresh={handleVerifiedRefresh}
-          onLocalAuthSuccess={handleLocalAuthSuccess}
-        />
-      );
-    }
     return <AuthScreen onLocalAuthSuccess={handleLocalAuthSuccess} />;
   }
 
@@ -879,6 +902,19 @@ export default function App() {
             <p className="text-[11px] text-slate-500 truncate">{accountLabel}</p>
             <p className="text-[11px] text-emerald-700 truncate" title={reportTitle}>
               {reportTitle}
+            </p>
+            <p className="inline-flex items-center gap-1 text-[11px] text-slate-500 pt-0.5">
+              {sessionMode === 'firebase' ? (
+                <>
+                  <Cloud className="w-3 h-3 text-emerald-600 shrink-0" />
+                  <span>Nube Firebase activa</span>
+                </>
+              ) : (
+                <>
+                  <HardDrive className="w-3 h-3 text-slate-400 shrink-0" />
+                  <span>Almacenamiento local</span>
+                </>
+              )}
             </p>
           </div>
           <div className="grid grid-cols-2 gap-2">
@@ -955,6 +991,19 @@ export default function App() {
                 <p className="text-xs font-semibold text-slate-900 truncate">{displayName}</p>
                 <p className="text-[11px] text-slate-500 truncate">{accountLabel}</p>
                 <p className="text-[11px] text-emerald-700 truncate">{reportTitle}</p>
+                <p className="inline-flex items-center gap-1 text-[11px] text-slate-500 pt-0.5">
+                  {sessionMode === 'firebase' ? (
+                    <>
+                      <Cloud className="w-3 h-3 text-emerald-600 shrink-0" />
+                      <span>Nube Firebase activa</span>
+                    </>
+                  ) : (
+                    <>
+                      <HardDrive className="w-3 h-3 text-slate-400 shrink-0" />
+                      <span>Almacenamiento local</span>
+                    </>
+                  )}
+                </p>
               </div>
               <div className="grid grid-cols-2 gap-2">
                 <button
@@ -1179,7 +1228,7 @@ export default function App() {
 
           {activeTab === 'reports' && (
             <ReportsView
-              transactions={transactions}
+              transactions={mergedTransactions}
               budgets={budgets}
               periods={periods}
               activePeriod={activePeriod}
@@ -1263,26 +1312,26 @@ export default function App() {
                 key={item.id}
                 type="button"
                 onClick={() => setActiveTab(item.id)}
-                className={`flex flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors cursor-pointer ${
-                  active ? 'text-slate-950' : 'text-slate-400 hover:text-slate-700'
+                className={`flex flex-col items-center justify-center gap-1 font-medium transition-colors cursor-pointer ${
+                  active ? 'text-slate-950' : 'text-slate-500 hover:text-slate-800'
                 }`}
               >
-                <Icon className={`w-4 h-4 ${active ? 'text-emerald-700' : ''}`} />
-                <span className="truncate max-w-[68px]">{item.label}</span>
+                <Icon className={`w-5 h-5 ${active ? 'text-emerald-700' : ''}`} />
+                <span className="mobile-nav-label text-xs truncate max-w-[70px]">{item.label}</span>
               </button>
             );
           })}
           <button
             type="button"
             onClick={() => setMobileMenuOpen(true)}
-            className={`flex flex-col items-center justify-center gap-1 text-[11px] font-medium transition-colors cursor-pointer ${
+            className={`flex flex-col items-center justify-center gap-1 font-medium transition-colors cursor-pointer ${
               activeTab === 'tags' || activeTab === 'reports' || activeTab === 'users'
                 ? 'text-slate-950'
-                : 'text-slate-400 hover:text-slate-700'
+                : 'text-slate-500 hover:text-slate-800'
             }`}
           >
-            <Menu className="w-4 h-4" />
-            <span>Más</span>
+            <Menu className="w-5 h-5" />
+            <span className="mobile-nav-label text-xs">Más</span>
           </button>
         </div>
       </nav>
