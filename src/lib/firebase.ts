@@ -1,13 +1,24 @@
-import { initializeApp } from 'firebase/app';
-import { getAuth } from 'firebase/auth';
+import { getApps, initializeApp } from 'firebase/app';
+import { Auth, getAuth } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
 const app = initializeApp(firebaseConfig);
 export const db = getFirestore(app, firebaseConfig.firestoreDatabaseId);
 export const auth = getAuth(app);
+auth.languageCode = 'es';
 export const firebaseProjectId = firebaseConfig.projectId;
 export const firestoreDatabaseId = firebaseConfig.firestoreDatabaseId;
+
+const SECONDARY_APP_NAME = 'caudal-admin-user-creator';
+
+export function getSecondaryAuth(): Auth {
+  const existing = getApps().find((a) => a.name === SECONDARY_APP_NAME);
+  const secondaryApp = existing || initializeApp(firebaseConfig, SECONDARY_APP_NAME);
+  const secondaryAuth = getAuth(secondaryApp);
+  secondaryAuth.languageCode = 'es';
+  return secondaryAuth;
+}
 
 export enum OperationType {
   CREATE = 'create',

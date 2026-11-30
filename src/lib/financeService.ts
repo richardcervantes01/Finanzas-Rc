@@ -1,4 +1,10 @@
-import type { User } from 'firebase/auth';
+import {
+  createUserWithEmailAndPassword,
+  sendPasswordResetEmail,
+  signOut,
+  updateProfile,
+  type User,
+} from 'firebase/auth';
 import {
   collection,
   deleteDoc,
@@ -13,7 +19,7 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { db, handleFirestoreError, OperationType } from './firebase';
+import { auth, db, getSecondaryAuth, handleFirestoreError, OperationType } from './firebase';
 import {
   AccentColor,
   ApprovalStatus,
@@ -228,6 +234,115 @@ export async function deleteUserProfileDoc(targetUid: string): Promise<void> {
     await deleteDoc(doc(db, 'users', targetUid));
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+export interface AdminCreateUserInput {
+  displayName: string;
+  email: string;
+  password: string;
+  currency: CurrencyCode;
+  autoApprove: boolean;
+  role: UserRole;
+}
+
+function mapAdminAuthError(err: unknown): string {
+  const code =
+    typeof err === 'object' && err !== null && 'code' in err
+      ? String((err as { code?: unknown }).code)
+      : '';
+  switch (code) {
+    case 'auth/email-already-in-use':
+      return 'Ese correo ya tiene una cuenta registrada en Firebase.';
+    case 'auth/invalid-email':
+      return 'Ingresa un correo electrónico válido.';
+    case 'auth/weak-password':
+      return 'La contraseña debe tener al menos 6 caracteres.';
+    case 'auth/operation-not-allowed':
+      return 'El ingreso con correo y contraseña aún no está activado en Firebase Console.';
+    case 'auth/network-request-failed':
+      return 'Sin conexión a internet para conectar con Firebase.';
+    case 'auth/too-many-requests':
+      return 'Demasiadas solicitudes seguidas. Espera unos minutos e intenta de nuevo.';
+    default:
+      return err instanceof Error ? err.message : 'No se pudo completar la operación en Firebase.';
+  }
+}
+
+export async function adminCreateFirebaseUser(
+  adminUid: string,
+  input: AdminCreateUserInput
+): Promise<UserProfile> {
+  const safeName = clampString(input.displayName, LIMITS.DISPLAY_NAME_MAX);
+  const cleanEmail = clampString(input.email, 160).toLowerCase();
+  if (!safeName) {
+    throw new Error('Ingresa el nombre de la persona.');
+  }
+  if (!cleanEmail || !cleanEmail.includes('@')) {
+    throw new Error('Ingresa un correo electrónico válido.');
+  }
+  if ((input.password || '').length < 6) {
+    throw new Error('La contraseña debe tener al menos 6 caracteres.');
+  }
+
+  const secondaryAuth = getSecondaryAuth();
+  let createdUid = '';
+  try {
+    const cred = await createUserWithEmailAndPassword(secondaryAuth, cleanEmail, input.password);
+    createdUid = cred.user.uid;
+    await updateProfile(cred.user, { displayName: safeName });
+  } catch (err) {
+    throw new Error(mapAdminAuthError(err));
+  } finally {
+    try {
+      await signOut(secondaryAuth);
+    } catch {
+      // ignore cleanup error
+    }
+  }
+
+  const path = `users/${createdUid}`;
+  const approvalStatus: ApprovalStatus = input.autoApprove ? 'approved' : 'pending';
+  const role: UserRole = input.role === 'admin' ? 'admin' : 'user';
+
+  try {
+    await setDoc(doc(db, 'users', createdUid), {
+      uid: createdUid,
+      displayName: safeName,
+      email: cleanEmail,
+      currency: input.currency || 'PEN',
+      monthlyIncomeGoal: 0,
+      role,
+      approvalStatus,
+      approvedBy: adminUid,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp(),
+    });
+
+    return {
+      uid: createdUid,
+      displayName: safeName,
+      email: cleanEmail,
+      currency: input.currency || 'PEN',
+      monthlyIncomeGoal: 0,
+      role,
+      approvalStatus,
+      approvedBy: adminUid,
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function adminSendPasswordReset(email: string): Promise<void> {
+  const cleanEmail = clampString(email, 160).toLowerCase();
+  if (!cleanEmail || !cleanEmail.includes('@')) {
+    throw new Error('Correo electrónico no válido.');
+  }
+  try {
+    await sendPasswordResetEmail(auth, cleanEmail);
+  } catch (err) {
+    throw new Error(mapAdminAuthError(err));
   }
 }
 

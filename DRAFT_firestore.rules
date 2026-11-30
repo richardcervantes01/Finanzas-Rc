@@ -271,17 +271,27 @@ service cloud.firestore {
         || isAdmin()
       );
 
-      // New accounts must start as role='user' and approvalStatus='pending'
-      // unless created by the verified primary/bootstrap administrator
-      allow create: if isOwner(userId)
-        && isValidId(userId)
+      // New accounts created by self-registration must start as role='user' and approvalStatus='pending'
+      // (except primary/bootstrap admin). Verified admins may also create pre-approved profiles for new users.
+      allow create: if isValidId(userId)
         && isValidUserProfile(incoming(), userId)
-        && incoming().uid == request.auth.uid
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time
         && (
-          (incoming().role == 'user' && incoming().approvalStatus == 'pending' && incoming().approvedBy == '')
-          || (isAdminBootstrapEligible() && incoming().role == 'admin' && incoming().approvalStatus == 'approved' && incoming().approvedBy == request.auth.uid)
+          (
+            isOwner(userId)
+            && incoming().uid == request.auth.uid
+            && (
+              (incoming().role == 'user' && incoming().approvalStatus == 'pending' && incoming().approvedBy == '')
+              || (isAdminBootstrapEligible() && incoming().role == 'admin' && incoming().approvalStatus == 'approved' && incoming().approvedBy == request.auth.uid)
+            )
+          )
+          || (
+            isAdmin()
+            && userId != request.auth.uid
+            && incoming().uid == userId
+            && incoming().approvedBy == request.auth.uid
+          )
         );
 
       allow update: if isValidId(userId)

@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useState } from 'react';
 import {
   createUserWithEmailAndPassword,
   sendPasswordResetEmail,
@@ -8,33 +8,23 @@ import {
 import {
   AlertCircle,
   CheckCircle2,
-  ChevronDown,
-  ChevronUp,
   Cloud,
   Eye,
   EyeOff,
   KeyRound,
   Lock,
   Mail,
-  ShieldCheck,
   User as UserIcon,
 } from 'lucide-react';
 import { auth } from '../lib/firebase';
 import { ensureUserProfile, updateUserProfile } from '../lib/financeService';
-import {
-  claimAdminAccount,
-  fetchAuthStatus,
-  LocalAuthStatus,
-  LocalUser,
-  LocalWorkspaceData,
-  loginLocalAccount,
-} from '../lib/localApi';
+import { LocalUser, LocalWorkspaceData } from '../lib/localApi';
 
 import authEditorialImg from '../assets/images/auth_finance_editorial_1795884677150.jpg';
 import { PWAInstallButton } from './PWAInstallButton';
 
 interface AuthScreenProps {
-  onLocalAuthSuccess: (user: LocalUser, initialWorkspace?: LocalWorkspaceData) => void;
+  onLocalAuthSuccess?: (user: LocalUser, initialWorkspace?: LocalWorkspaceData) => void;
 }
 
 const AUTH_IMAGE_PATH = authEditorialImg;
@@ -69,8 +59,7 @@ function mapFirebaseAuthError(err: unknown): string {
   }
 }
 
-export function AuthScreen({ onLocalAuthSuccess }: AuthScreenProps) {
-  // Primary Firebase Email & Password auth state
+export function AuthScreen(_props: AuthScreenProps) {
   const [fbMode, setFbMode] = useState<'login' | 'register' | 'reset'>('login');
   const [fbName, setFbName] = useState('');
   const [fbEmail, setFbEmail] = useState('');
@@ -79,44 +68,9 @@ export function AuthScreen({ onLocalAuthSuccess }: AuthScreenProps) {
   const [showFbPassword, setShowFbPassword] = useState(false);
   const [fbLoading, setFbLoading] = useState(false);
 
-  // Secondary collapsed local-device auth state
-  const [showLocalSection, setShowLocalSection] = useState(false);
-  const [authStatus, setAuthStatus] = useState<LocalAuthStatus | null>(null);
-  const [localMode, setLocalMode] = useState<'claim_admin' | 'login'>('login');
-  const [localDisplayName, setLocalDisplayName] = useState('');
-  const [localUsername, setLocalUsername] = useState('');
-  const [localPassword, setLocalPassword] = useState('');
-  const [localConfirmPassword, setLocalConfirmPassword] = useState('');
-  const [showLocalPassword, setShowLocalPassword] = useState(false);
-  const [localLoading, setLocalLoading] = useState(false);
-
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [imgError, setImgError] = useState(false);
-
-  useEffect(() => {
-    let active = true;
-    fetchAuthStatus()
-      .then((status) => {
-        if (!active) return;
-        setAuthStatus(status);
-        if (!status.adminClaimed && !status.envConfigured) {
-          setLocalMode('claim_admin');
-          setLocalUsername(status.adminUsername);
-        } else {
-          setLocalMode('login');
-        }
-      })
-      .catch(() => {
-        if (active) setLocalMode('login');
-      });
-    return () => {
-      active = false;
-    };
-  }, []);
-
-  const showClaimTab = Boolean(authStatus && !authStatus.adminClaimed && !authStatus.envConfigured);
-  const adminName = authStatus?.adminUsername || 'admin';
 
   const handleFirebaseSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -189,61 +143,6 @@ export function AuthScreen({ onLocalAuthSuccess }: AuthScreenProps) {
       setError(mapFirebaseAuthError(err));
     } finally {
       setFbLoading(false);
-    }
-  };
-
-  const handleLocalSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setError(null);
-    setNotice(null);
-
-    if (localMode === 'claim_admin') {
-      if (localPassword.length < 4) {
-        setError('La contraseña debe tener al menos 4 caracteres.');
-        return;
-      }
-      if (localPassword !== localConfirmPassword) {
-        setError('Las contraseñas no coinciden.');
-        return;
-      }
-      setLocalLoading(true);
-      try {
-        const res = await claimAdminAccount(
-          localPassword,
-          localDisplayName.trim() || 'Administrador'
-        );
-        onLocalAuthSuccess(res.user, res.workspace);
-      } catch (err) {
-        setError(err instanceof Error ? err.message : 'No se pudo configurar el usuario admin.');
-      } finally {
-        setLocalLoading(false);
-      }
-      return;
-    }
-
-    const cleanUser = localUsername.trim();
-    if (!cleanUser) {
-      setError('Ingresa tu nombre de usuario local.');
-      return;
-    }
-    if (localPassword.length < 4) {
-      setError('La contraseña debe tener al menos 4 caracteres.');
-      return;
-    }
-
-    setLocalLoading(true);
-    try {
-      const res = await loginLocalAccount(cleanUser, localPassword);
-      onLocalAuthSuccess(res.user, res.workspace);
-    } catch (err: unknown) {
-      const apiErr = err as Error & { code?: string };
-      if (apiErr.code === 'ADMIN_NOT_CLAIMED') {
-        setLocalMode('claim_admin');
-        setLocalConfirmPassword('');
-      }
-      setError(apiErr.message || 'No se pudo iniciar sesión.');
-    } finally {
-      setLocalLoading(false);
     }
   };
 
@@ -483,7 +382,7 @@ export function AuthScreen({ onLocalAuthSuccess }: AuthScreenProps) {
 
             <button
               type="submit"
-              disabled={fbLoading || localLoading}
+              disabled={fbLoading}
               className="w-full py-2.5 px-4 rounded-lg bg-slate-900 text-white text-sm font-medium hover:bg-slate-800 transition-colors disabled:opacity-60 cursor-pointer"
             >
               {fbLoading
@@ -514,146 +413,6 @@ export function AuthScreen({ onLocalAuthSuccess }: AuthScreenProps) {
               <span>Sincronización privada con Firebase (PC y Android)</span>
             </p>
           </form>
-
-          <div className="pt-3 border-t border-slate-100 space-y-3">
-            <div className="flex items-start gap-2.5 p-3.5 rounded-lg bg-slate-50 border border-slate-200 text-xs text-slate-600 leading-relaxed">
-              <ShieldCheck className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
-              <span>
-                Cada cuenta tiene su propio reporte financiero privado en Firebase Firestore. Ningún otro usuario puede ver tu información.
-              </span>
-            </div>
-
-            {/* Collapsible Local Device Access Fallback */}
-            <div className="border border-slate-200 rounded-lg overflow-hidden">
-              <button
-                type="button"
-                onClick={() => {
-                  setShowLocalSection((v) => !v);
-                  setError(null);
-                  setNotice(null);
-                }}
-                className="w-full flex items-center justify-between px-3.5 py-2.5 bg-slate-50/70 hover:bg-slate-50 text-xs font-medium text-slate-600 cursor-pointer"
-              >
-                <span>Acceso local en este dispositivo (sin nube)</span>
-                {showLocalSection ? (
-                  <ChevronUp className="w-4 h-4 text-slate-400" />
-                ) : (
-                  <ChevronDown className="w-4 h-4 text-slate-400" />
-                )}
-              </button>
-
-              {showLocalSection && (
-                <div className="p-4 border-t border-slate-200 space-y-3 bg-white">
-                  {showClaimTab && (
-                    <div className="grid grid-cols-2 gap-1 p-1 bg-slate-100 rounded-lg">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setLocalMode('claim_admin');
-                          setLocalUsername(adminName);
-                          setError(null);
-                        }}
-                        className={`py-1.5 px-2 text-xs font-medium rounded-md cursor-pointer ${
-                          localMode === 'claim_admin'
-                            ? 'bg-white text-slate-900 shadow-sm'
-                            : 'text-slate-600'
-                        }`}
-                      >
-                        Activar {adminName}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => {
-                          setLocalMode('login');
-                          setError(null);
-                        }}
-                        className={`py-1.5 px-2 text-xs font-medium rounded-md cursor-pointer ${
-                          localMode === 'login'
-                            ? 'bg-white text-slate-900 shadow-sm'
-                            : 'text-slate-600'
-                        }`}
-                      >
-                        Usuario local
-                      </button>
-                    </div>
-                  )}
-
-                  <form onSubmit={handleLocalSubmit} className="space-y-3">
-                    {localMode === 'claim_admin' ? (
-                      <>
-                        <input
-                          type="text"
-                          value={adminName}
-                          disabled
-                          className="w-full px-3 py-2 text-xs font-mono-num border border-slate-200 rounded-lg bg-slate-50 text-slate-600"
-                        />
-                        <input
-                          type="text"
-                          maxLength={80}
-                          value={localDisplayName}
-                          onChange={(e) => setLocalDisplayName(e.target.value)}
-                          placeholder="Nombre visible (opcional)"
-                          className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white text-slate-900"
-                        />
-                      </>
-                    ) : (
-                      <input
-                        type="text"
-                        autoComplete="username"
-                        value={localUsername}
-                        onChange={(e) => setLocalUsername(e.target.value)}
-                        placeholder="Usuario local (ej. admin)"
-                        required
-                        className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white text-slate-900"
-                      />
-                    )}
-
-                    <div className="relative">
-                      <input
-                        type={showLocalPassword ? 'text' : 'password'}
-                        value={localPassword}
-                        onChange={(e) => setLocalPassword(e.target.value)}
-                        placeholder="Contraseña local (mín. 4 caracteres)"
-                        required
-                        className="w-full pl-3 pr-9 py-2 text-xs border border-slate-200 rounded-lg bg-white text-slate-900"
-                      />
-                      <button
-                        type="button"
-                        onClick={() => setShowLocalPassword((v) => !v)}
-                        aria-label={showLocalPassword ? 'Ocultar contraseña' : 'Mostrar contraseña'}
-                        className="absolute right-2 top-1/2 -translate-y-1/2 p-1 text-slate-400 hover:text-slate-700 cursor-pointer"
-                      >
-                        {showLocalPassword ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                      </button>
-                    </div>
-
-                    {localMode === 'claim_admin' && (
-                      <input
-                        type={showLocalPassword ? 'text' : 'password'}
-                        value={localConfirmPassword}
-                        onChange={(e) => setLocalConfirmPassword(e.target.value)}
-                        placeholder="Confirmar contraseña local"
-                        required
-                        className="w-full px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white text-slate-900"
-                      />
-                    )}
-
-                    <button
-                      type="submit"
-                      disabled={localLoading || fbLoading}
-                      className="w-full py-2 px-3 rounded-lg border border-slate-300 bg-white text-slate-800 text-xs font-medium hover:bg-slate-50 disabled:opacity-60 cursor-pointer"
-                    >
-                      {localLoading
-                        ? 'Verificando...'
-                        : localMode === 'claim_admin'
-                        ? `Activar ${adminName} local`
-                        : 'Ingresar en modo local'}
-                    </button>
-                  </form>
-                </div>
-              )}
-            </div>
-          </div>
         </div>
       </div>
     </div>
