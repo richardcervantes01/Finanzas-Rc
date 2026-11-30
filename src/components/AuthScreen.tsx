@@ -23,6 +23,7 @@ import { LocalUser, LocalWorkspaceData } from '../lib/localApi';
 
 import authEditorialImg from '../assets/images/auth_finance_editorial_1795884677150.jpg';
 import { PWAInstallButton } from './PWAInstallButton';
+import { TextScaleControl } from './TextScaleControl';
 
 interface AuthScreenProps {
   onLocalAuthSuccess?: (user: LocalUser, initialWorkspace?: LocalWorkspaceData) => void;
@@ -206,11 +207,14 @@ export function AuthScreen(_props: AuthScreenProps) {
       {/* Right Authentication Form Column */}
       <div className="lg:col-span-7 xl:col-span-6 flex flex-col justify-center px-6 py-10 sm:px-12 lg:px-16 xl:px-24 bg-white">
         <div className="w-full max-w-md mx-auto space-y-6">
-          <div className="lg:hidden mb-4 flex items-center justify-between gap-3">
+          <div className="lg:hidden mb-4 flex items-center justify-between gap-2">
             <span className="font-display text-2xl font-bold tracking-tight text-slate-900">
               Caudal
             </span>
-            <PWAInstallButton compact />
+            <div className="flex items-center gap-2">
+              <TextScaleControl compact />
+              <PWAInstallButton compact />
+            </div>
           </div>
 
           <div>

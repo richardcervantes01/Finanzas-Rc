@@ -116,6 +116,7 @@ import { AdminUsersView } from './components/AdminUsersView';
 import { FirebaseAdminUsersView } from './components/FirebaseAdminUsersView';
 import { PendingApprovalScreen } from './components/PendingApprovalScreen';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
+import { TextScaleControl } from './components/TextScaleControl';
 
 type NavTab =
   | 'dashboard'
@@ -1095,7 +1096,8 @@ export default function App() {
                 );
               })}
             </nav>
-            <div className="p-4 border-t border-slate-200 space-y-2.5">
+            <div className="p-4 border-t border-slate-200 space-y-3">
+              <TextScaleControl />
               <PWAInstallButton className="w-full" />
               <div className="px-1 space-y-0.5">
                 <p className="text-xs font-semibold text-slate-900 truncate">{displayName}</p>
@@ -1171,6 +1173,7 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <TextScaleControl compact />
             <PWAInstallButton compact className="lg:hidden" />
             {activeTab !== 'users' && (
               <button

@@ -1,7 +1,10 @@
 import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
+import { initTextScale } from './hooks/useTextScale.ts';
 import './index.css';
+
+initTextScale();
 
 function renderBootFallback(message: string) {
   const rootEl = document.getElementById('root');

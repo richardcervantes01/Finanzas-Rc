@@ -10,6 +10,7 @@ import { auth } from '../lib/firebase';
 import { isInternalUsernameEmail } from '../lib/authIdentifier';
 import { changeLocalPassword } from '../lib/localApi';
 import { CURRENCIES, CurrencyCode, LIMITS, UserProfile } from '../types/finance';
+import { TextScaleControl } from './TextScaleControl';
 
 interface SettingsModalProps {
   open: boolean;
@@ -250,6 +251,10 @@ export function SettingsModal({
               onChange={(e) => setMonthlyGoal(e.target.value)}
               className="w-full px-3.5 py-2 text-sm font-mono-num border border-slate-200 rounded-lg focus:outline-none focus:border-emerald-600"
             />
+          </div>
+
+          <div className="pt-3 border-t border-slate-100">
+            <TextScaleControl />
           </div>
 
           <div className="pt-3 border-t border-slate-100 space-y-2.5">
