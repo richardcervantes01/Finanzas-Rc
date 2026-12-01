@@ -11,6 +11,7 @@ import { isInternalUsernameEmail } from '../lib/authIdentifier';
 import { changeLocalPassword } from '../lib/localApi';
 import { CURRENCIES, CurrencyCode, LIMITS, UserProfile } from '../types/finance';
 import { TextScaleControl } from './TextScaleControl';
+import { ThemePaletteControl } from './ThemePaletteControl';
 
 interface SettingsModalProps {
   open: boolean;
@@ -150,10 +151,10 @@ export function SettingsModal({
       onClick={onClose}
     >
       <div
-        className="w-full max-w-md bg-white border border-slate-200 rounded-xl overflow-hidden"
+        className="w-full max-w-md max-h-[90vh] flex flex-col bg-white border border-slate-200 rounded-xl overflow-hidden"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
+        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 shrink-0">
           <h2 className="font-display text-base font-semibold text-slate-900">
             Configuración de cuenta
           </h2>
@@ -167,7 +168,7 @@ export function SettingsModal({
           </button>
         </div>
 
-        <form onSubmit={handleSubmit} className="p-6 space-y-4">
+        <form onSubmit={handleSubmit} className="p-6 space-y-4 overflow-y-auto">
           {error && (
             <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800">
               {error}
@@ -253,8 +254,9 @@ export function SettingsModal({
             />
           </div>
 
-          <div className="pt-3 border-t border-slate-100">
+          <div className="pt-3 border-t border-slate-100 space-y-4">
             <TextScaleControl />
+            <ThemePaletteControl />
           </div>
 
           <div className="pt-3 border-t border-slate-100 space-y-2.5">

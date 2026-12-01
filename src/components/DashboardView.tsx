@@ -36,7 +36,9 @@ interface DashboardViewProps {
   loading: boolean;
   onAddTransaction: (type?: 'expense' | 'income') => void;
   onEditTransaction: (tx: Transaction) => void;
-  onNavigate: (tab: 'dashboard' | 'transactions' | 'budgets' | 'balances' | 'tags' | 'reports') => void;
+  onNavigate: (
+    tab: 'dashboard' | 'transactions' | 'budgets' | 'balances' | 'savings' | 'tags' | 'reports'
+  ) => void;
   onSeedSample: () => Promise<void>;
   seeding: boolean;
   onQuickExportExcel: () => void;

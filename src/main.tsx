@@ -2,9 +2,11 @@ import { createRoot } from 'react-dom/client';
 import App from './App.tsx';
 import { ErrorBoundary } from './components/ErrorBoundary.tsx';
 import { initTextScale } from './hooks/useTextScale.ts';
+import { initThemePalette } from './hooks/useThemePalette.ts';
 import './index.css';
 
 initTextScale();
+initThemePalette();
 
 function renderBootFallback(message: string) {
   const rootEl = document.getElementById('root');

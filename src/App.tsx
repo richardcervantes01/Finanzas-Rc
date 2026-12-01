@@ -9,6 +9,7 @@ import {
   EyeOff,
   FileBarChart2,
   HardDrive,
+  Landmark,
   LayoutDashboard,
   ListChecks,
   LogOut,
@@ -117,12 +118,15 @@ import { FirebaseAdminUsersView } from './components/FirebaseAdminUsersView';
 import { PendingApprovalScreen } from './components/PendingApprovalScreen';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstallButton';
 import { TextScaleControl } from './components/TextScaleControl';
+import { ThemePaletteControl } from './components/ThemePaletteControl';
+import { SavingsView } from './components/SavingsView';
 
 type NavTab =
   | 'dashboard'
   | 'transactions'
   | 'budgets'
   | 'balances'
+  | 'savings'
   | 'tags'
   | 'reports'
   | 'users';
@@ -130,6 +134,7 @@ type NavTab =
 const BASE_NAV_ITEMS: { id: NavTab; label: string; icon: React.ComponentType<{ className?: string }> }[] = [
   { id: 'dashboard', label: 'Resumen', icon: LayoutDashboard },
   { id: 'transactions', label: 'Movimientos', icon: ArrowLeftRight },
+  { id: 'savings', label: 'Ahorro', icon: Landmark },
   { id: 'budgets', label: 'Presupuesto', icon: PiggyBank },
   { id: 'balances', label: 'Control de Saldos', icon: ListChecks },
   { id: 'tags', label: 'Etiquetas', icon: Tags },
@@ -616,7 +621,9 @@ export default function App() {
       } else {
         await createLocalTransaction(input);
         showToast(
-          input.budgetName
+          input.categoryId === 'cat_ahorro'
+            ? 'Ahorro registrado como salida y descontado del saldo.'
+            : input.budgetName
             ? `Gasto descontado de «${input.budgetName}».`
             : input.type === 'income'
             ? 'Ingreso registrado.'
@@ -647,7 +654,9 @@ export default function App() {
         }
       }
       showToast(
-        input.budgetName
+        input.categoryId === 'cat_ahorro'
+          ? 'Ahorro registrado como salida y descontado del saldo.'
+          : input.budgetName
           ? `Gasto descontado de «${input.budgetName}».`
           : input.type === 'income'
           ? 'Ingreso registrado.'
@@ -1046,11 +1055,11 @@ export default function App() {
           className="fixed inset-0 z-40 lg:hidden bg-slate-950/40"
           onClick={() => setMobileMenuOpen(false)}
         >
-          <aside
-            className="w-64 h-full bg-white border-r border-slate-200 flex flex-col"
+            <aside
+            className="w-72 max-w-[85vw] h-full bg-white border-r border-slate-200 flex flex-col overflow-y-auto"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="h-14 px-5 flex items-center justify-between border-b border-slate-200">
+            <div className="h-14 px-5 flex items-center justify-between border-b border-slate-200 shrink-0">
               <span className="font-display text-lg font-bold tracking-tight text-slate-900">
                 Caudal
               </span>
@@ -1063,7 +1072,7 @@ export default function App() {
                 <X className="w-4 h-4" />
               </button>
             </div>
-            <nav className="flex-1 px-3 py-4 space-y-1">
+            <nav className="px-3 py-4 space-y-1">
               {navItems.map((item) => {
                 const Icon = item.icon;
                 const active = activeTab === item.id;
@@ -1096,8 +1105,9 @@ export default function App() {
                 );
               })}
             </nav>
-            <div className="p-4 border-t border-slate-200 space-y-3">
+            <div className="p-4 border-t border-slate-200 space-y-3 mt-auto">
               <TextScaleControl />
+              <ThemePaletteControl />
               <PWAInstallButton className="w-full" />
               <div className="px-1 space-y-0.5">
                 <p className="text-xs font-semibold text-slate-900 truncate">{displayName}</p>
@@ -1173,6 +1183,7 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <ThemePaletteControl compact />
             <TextScaleControl compact />
             <PWAInstallButton compact className="lg:hidden" />
             {activeTab !== 'users' && (
@@ -1326,6 +1337,21 @@ export default function App() {
             />
           )}
 
+          {activeTab === 'savings' && (
+            <SavingsView
+              userScopeKey={firebaseUser?.uid || localUser?.uid || 'default'}
+              activePeriod={activePeriod}
+              periodTransactions={periodTransactions}
+              allTransactions={mergedTransactions}
+              currency={currency}
+              hideAmounts={hideAmounts}
+              onSaveTransaction={handleSaveTransaction}
+              onEditTransaction={openEditTransaction}
+              onDeleteTransaction={handleDeleteTransaction}
+              onExportExcel={(list) => handleQuickExportExcel(list)}
+            />
+          )}
+
           {activeTab === 'tags' && (
             <TagsAndCategoriesView
               tags={userTags}
@@ -1426,8 +1452,8 @@ export default function App() {
           {[
             { id: 'dashboard' as NavTab, label: 'Resumen', icon: LayoutDashboard },
             { id: 'transactions' as NavTab, label: 'Movim.', icon: ArrowLeftRight },
+            { id: 'savings' as NavTab, label: 'Ahorro', icon: Landmark },
             { id: 'budgets' as NavTab, label: 'Presup.', icon: PiggyBank },
-            { id: 'balances' as NavTab, label: 'Saldos', icon: ListChecks },
           ].map((item) => {
             const Icon = item.icon;
             const active = activeTab === item.id;
@@ -1449,7 +1475,10 @@ export default function App() {
             type="button"
             onClick={() => setMobileMenuOpen(true)}
             className={`flex flex-col items-center justify-center gap-1 font-medium transition-colors cursor-pointer ${
-              activeTab === 'tags' || activeTab === 'reports' || activeTab === 'users'
+              activeTab === 'balances' ||
+              activeTab === 'tags' ||
+              activeTab === 'reports' ||
+              activeTab === 'users'
                 ? 'text-slate-950'
                 : 'text-slate-500 hover:text-slate-800'
             }`}

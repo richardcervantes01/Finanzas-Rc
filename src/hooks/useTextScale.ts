@@ -11,8 +11,9 @@ function isTouchOrStandaloneMobile(): boolean {
     window.matchMedia?.('(display-mode: standalone)').matches ||
     (window.navigator as Navigator & { standalone?: boolean }).standalone === true;
   const coarse = window.matchMedia?.('(pointer: coarse)').matches;
-  const narrow = window.innerWidth <= 1023;
-  return Boolean((standalone && (coarse || narrow)) || (coarse && narrow));
+  const phoneWidth = window.innerWidth <= 767;
+  const tabletWidth = window.innerWidth <= 1023;
+  return Boolean(phoneWidth || standalone || (coarse && tabletWidth));
 }
 
 export function getSavedTextScale(): TextScale {

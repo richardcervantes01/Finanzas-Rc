@@ -190,6 +190,7 @@ export const DEFAULT_CATEGORIES: CategoryItem[] = [
   { id: 'cat_entretenimiento', name: 'Entretenimiento y Ocio', type: 'expense', color: 'amber', isDefault: true },
   { id: 'cat_compras', name: 'Compras Personales', type: 'expense', color: 'violet', isDefault: true },
   { id: 'cat_deudas', name: 'Cuotas y Tarjetas', type: 'expense', color: 'rose', isDefault: true },
+  { id: 'cat_ahorro', name: 'Ahorro', type: 'expense', color: 'emerald', isDefault: true },
   { id: 'cat_otros_gastos', name: 'Otros Gastos', type: 'expense', color: 'slate', isDefault: true },
   { id: 'cat_salario', name: 'Salario / Sueldo', type: 'income', color: 'emerald', isDefault: true },
   { id: 'cat_freelance', name: 'Honorarios / Freelance', type: 'income', color: 'teal', isDefault: true },
@@ -329,6 +330,13 @@ export function isBudgetInPeriod(budget: Budget, period: Period | null): boolean
   if (!period) return true;
   if (!budget.periodId || budget.periodId === 'all') return true;
   return budget.periodId === period.id;
+}
+
+export function isSavingsTransaction(tx: Transaction): boolean {
+  if (tx.type !== 'expense') return false;
+  if (tx.categoryId === 'cat_ahorro') return true;
+  if (tx.categoryName.trim().toLowerCase() === 'ahorro') return true;
+  return tx.tags.some((t) => t.trim().toLowerCase() === 'ahorro');
 }
 
 export function doesExpenseMatchBudget(tx: Transaction, budget: Budget): boolean {

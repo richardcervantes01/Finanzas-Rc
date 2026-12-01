@@ -24,6 +24,7 @@ import { LocalUser, LocalWorkspaceData } from '../lib/localApi';
 import authEditorialImg from '../assets/images/auth_finance_editorial_1795884677150.jpg';
 import { PWAInstallButton } from './PWAInstallButton';
 import { TextScaleControl } from './TextScaleControl';
+import { ThemePaletteControl } from './ThemePaletteControl';
 
 interface AuthScreenProps {
   onLocalAuthSuccess?: (user: LocalUser, initialWorkspace?: LocalWorkspaceData) => void;
@@ -212,6 +213,7 @@ export function AuthScreen(_props: AuthScreenProps) {
               Caudal
             </span>
             <div className="flex items-center gap-2">
+              <ThemePaletteControl compact />
               <TextScaleControl compact />
               <PWAInstallButton compact />
             </div>
