@@ -505,10 +505,10 @@ export function FirebaseAdminUsersView({
           onClick={() => !creating && setCreateOpen(false)}
         >
           <div
-            className="w-full max-w-md bg-white border border-slate-200 rounded-xl overflow-hidden"
+            className="w-full max-w-md max-h-[90vh] flex flex-col bg-white border border-slate-200 rounded-xl overflow-hidden"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200">
+            <div className="flex items-center justify-between px-6 py-4 border-b border-slate-200 shrink-0">
               <h3 className="font-display text-base font-semibold text-slate-900">
                 {createdCredentials ? 'Usuario creado' : 'Crear nuevo usuario'}
               </h3>
@@ -524,7 +524,7 @@ export function FirebaseAdminUsersView({
             </div>
 
             {createdCredentials ? (
-              <div className="p-6 space-y-4">
+              <div className="p-6 space-y-4 overflow-y-auto">
                 <div className="flex items-start gap-2.5 p-3.5 rounded-lg bg-emerald-50 border border-emerald-200 text-xs text-emerald-900">
                   <CheckCircle2 className="w-4 h-4 text-emerald-700 shrink-0 mt-0.5" />
                   <span>
@@ -572,7 +572,7 @@ export function FirebaseAdminUsersView({
                 </div>
               </div>
             ) : (
-              <form onSubmit={handleCreateUser} className="p-6 space-y-4">
+              <form onSubmit={handleCreateUser} className="p-6 space-y-4 overflow-y-auto">
                 {createError && (
                   <div className="p-3 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800">
                     {createError}

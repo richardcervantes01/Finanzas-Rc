@@ -1,4 +1,4 @@
-import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { onAuthStateChanged, signOut, User } from 'firebase/auth';
 import {
   ArrowLeftRight,
@@ -197,7 +197,13 @@ export default function App() {
     return () => clearTimeout(t);
   }, [toast]);
 
-  // Listen to Firebase Auth state with error handler + safety timeout so UI never hangs blank
+  const localUserRef = useRef<LocalUser | null>(localUser);
+  localUserRef.current = localUser;
+  const firebaseUserRef = useRef<User | null>(firebaseUser);
+  firebaseUserRef.current = firebaseUser;
+  const firebaseUid = firebaseUser?.uid || null;
+
+  // Listen to Firebase Auth state strictly once so session state never resets unexpectedly
   useEffect(() => {
     let settled = false;
     const safetyTimer = setTimeout(() => {
@@ -206,7 +212,7 @@ export default function App() {
         setAuthReady(true);
         setDataLoading(false);
       }
-    }, 1500);
+    }, 4500);
 
     let unsub: (() => void) | undefined;
     try {
@@ -217,7 +223,7 @@ export default function App() {
           clearTimeout(safetyTimer);
           setFirebaseUser(nextUser);
           setAuthReady(true);
-          if (!nextUser && !localUser) {
+          if (!nextUser && !localUserRef.current) {
             setProfile(null);
             setProfileLoaded(false);
             setFirebaseUsers([]);
@@ -249,7 +255,7 @@ export default function App() {
       clearTimeout(safetyTimer);
       unsub?.();
     };
-  }, [localUser]);
+  }, []);
 
   const applyWorkspaceSnapshot = useCallback((data: LocalWorkspaceData) => {
     setProfile(data.profile);
@@ -309,7 +315,8 @@ export default function App() {
 
   // Step 1: Load and subscribe to the Firebase user's own profile (tracks live approval status)
   useEffect(() => {
-    if (!authReady || sessionMode !== 'firebase' || !firebaseUser) return;
+    const activeUser = firebaseUserRef.current;
+    if (!authReady || sessionMode !== 'firebase' || !firebaseUid || !activeUser) return;
 
     let cancelled = false;
     let unsubProfile: (() => void) | undefined;
@@ -320,17 +327,19 @@ export default function App() {
 
     (async () => {
       try {
-        const ensured = await ensureUserProfile(firebaseUser);
+        const ensured = await ensureUserProfile(activeUser);
         if (cancelled) return;
         setProfile(ensured);
         setProfileLoaded(true);
 
         const onErr = (err: Error) => {
-          if (!cancelled) setFatalError(err);
+          if (!cancelled && auth.currentUser?.uid === firebaseUid) {
+            setFatalError(err);
+          }
         };
 
         unsubProfile = subscribeUserProfile(
-          firebaseUser.uid,
+          firebaseUid,
           (p) => {
             if (p) {
               setProfile(p);
@@ -340,7 +349,7 @@ export default function App() {
           onErr
         );
       } catch (err) {
-        if (!cancelled) {
+        if (!cancelled && auth.currentUser?.uid === firebaseUid) {
           setFatalError(err instanceof Error ? err : new Error(String(err)));
         }
       }
@@ -350,11 +359,11 @@ export default function App() {
       cancelled = true;
       unsubProfile?.();
     };
-  }, [authReady, sessionMode, firebaseUser]);
+  }, [authReady, sessionMode, firebaseUid]);
 
   // Step 2: Subscribe to private financial collections ONLY once the user is approved by admin
   useEffect(() => {
-    if (!authReady || sessionMode !== 'firebase' || !firebaseUser || !isFirebaseApproved) {
+    if (!authReady || sessionMode !== 'firebase' || !firebaseUid || !isFirebaseApproved) {
       if (sessionMode === 'firebase') {
         setPeriods([]);
         setTransactions([]);
@@ -378,10 +387,12 @@ export default function App() {
     setPeriodsLoaded(false);
 
     const onErr = (err: Error) => {
-      if (!cancelled) setFatalError(err);
+      if (!cancelled && auth.currentUser?.uid === firebaseUid) {
+        setFatalError(err);
+      }
     };
 
-    getReceiptPhotosMap(firebaseUser.uid)
+    getReceiptPhotosMap(firebaseUid)
       .then((cachedPhotos) => {
         if (!cancelled) setFirebaseReceiptPhotos(cachedPhotos);
       })
@@ -390,7 +401,7 @@ export default function App() {
       });
 
     unsubPeriods = subscribePeriods(
-      firebaseUser.uid,
+      firebaseUid,
       (list) => {
         setPeriods(list);
         setPeriodsLoaded(true);
@@ -398,16 +409,16 @@ export default function App() {
       onErr
     );
     unsubTx = subscribeTransactions(
-      firebaseUser.uid,
+      firebaseUid,
       (list) => {
         setTransactions(list);
         setDataLoading(false);
       },
       onErr
     );
-    unsubBudgets = subscribeBudgets(firebaseUser.uid, setBudgets, onErr);
-    unsubTags = subscribeTags(firebaseUser.uid, setUserTags, onErr);
-    unsubCats = subscribeCategories(firebaseUser.uid, setCustomCategories, onErr);
+    unsubBudgets = subscribeBudgets(firebaseUid, setBudgets, onErr);
+    unsubTags = subscribeTags(firebaseUid, setUserTags, onErr);
+    unsubCats = subscribeCategories(firebaseUid, setCustomCategories, onErr);
 
     return () => {
       cancelled = true;
@@ -417,11 +428,11 @@ export default function App() {
       unsubTags?.();
       unsubCats?.();
     };
-  }, [authReady, sessionMode, firebaseUser, isFirebaseApproved]);
+  }, [authReady, sessionMode, firebaseUid, isFirebaseApproved]);
 
   // Step 3: If logged in as Firebase Admin, subscribe to registered accounts for live authorization
   useEffect(() => {
-    if (!authReady || sessionMode !== 'firebase' || !firebaseUser || !isFirebaseAdmin) {
+    if (!authReady || sessionMode !== 'firebase' || !firebaseUid || !isFirebaseAdmin) {
       setFirebaseUsers([]);
       return;
     }
@@ -429,7 +440,7 @@ export default function App() {
       // Ignore transient listener errors while role settles
     });
     return () => unsub();
-  }, [authReady, sessionMode, firebaseUser, isFirebaseAdmin]);
+  }, [authReady, sessionMode, firebaseUid, isFirebaseAdmin]);
 
   // Keep selectedPeriodId synced with active period
   useEffect(() => {

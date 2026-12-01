@@ -18,7 +18,7 @@ import {
 } from 'lucide-react';
 import { auth } from '../lib/firebase';
 import { normalizeLoginIdentifier } from '../lib/authIdentifier';
-import { ensureUserProfile, updateUserProfile } from '../lib/financeService';
+import { setPendingRegistrationDisplayName } from '../lib/financeService';
 import { LocalUser, LocalWorkspaceData } from '../lib/localApi';
 
 import authEditorialImg from '../assets/images/auth_finance_editorial_1795884677150.jpg';
@@ -129,17 +129,13 @@ export function AuthScreen(_props: AuthScreenProps) {
       setFbLoading(true);
       try {
         const safeName = cleanName.slice(0, 80);
+        setPendingRegistrationDisplayName(safeName);
         const cred = await createUserWithEmailAndPassword(auth, normalized.authEmail, fbPassword);
-        await updateProfile(cred.user, { displayName: safeName });
-        const profile = await ensureUserProfile(cred.user);
-        if (profile.displayName !== safeName) {
-          await updateUserProfile(cred.user.uid, {
-            displayName: safeName,
-            currency: profile.currency || 'PEN',
-            monthlyIncomeGoal: profile.monthlyIncomeGoal || 0,
-          });
-        }
+        await updateProfile(cred.user, { displayName: safeName }).catch(() => {
+          // Profile name is saved in Firestore by App.tsx's single ensureUserProfile call
+        });
       } catch (err) {
+        setPendingRegistrationDisplayName('');
         setError(mapFirebaseAuthError(err));
       } finally {
         setFbLoading(false);

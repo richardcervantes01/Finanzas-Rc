@@ -1,7 +1,6 @@
 import {
   createUserWithEmailAndPassword,
   sendPasswordResetEmail,
-  signOut,
   updateProfile,
   type User,
 } from 'firebase/auth';
@@ -19,7 +18,14 @@ import {
   where,
   writeBatch,
 } from 'firebase/firestore';
-import { auth, db, getSecondaryAuth, handleFirestoreError, OperationType } from './firebase';
+import {
+  auth,
+  createIsolatedSecondaryAuth,
+  db,
+  disposeSecondaryApp,
+  handleFirestoreError,
+  OperationType,
+} from './firebase';
 import { isInternalUsernameEmail, normalizeLoginIdentifier } from './authIdentifier';
 import {
   AccentColor,
@@ -97,73 +103,110 @@ async function resolveBootstrapAdminUid(user: User): Promise<string | null> {
   }
 }
 
-export async function ensureUserProfile(user: User): Promise<UserProfile> {
-  const path = `users/${user.uid}`;
-  const ref = doc(db, 'users', user.uid);
-  try {
-    const bootstrapAdminUid = await resolveBootstrapAdminUid(user);
-    const isPrimaryEmail = (user.email || '').trim().toLowerCase() === PRIMARY_ADMIN_EMAIL;
-    const isBootstrapAdmin = isPrimaryEmail || bootstrapAdminUid === user.uid;
+let pendingRegistrationDisplayName = '';
+const inFlightProfileEnsures = new Map<string, Promise<UserProfile>>();
 
-    const snap = await getDoc(ref);
-    if (snap.exists()) {
-      const existing = snap.data() as UserProfile;
-      // One-time migration for legacy profiles created before role/approvalStatus existed
-      if (!existing.role || !existing.approvalStatus) {
-        const nextRole: UserRole = isBootstrapAdmin ? 'admin' : 'user';
-        const nextStatus: ApprovalStatus = isBootstrapAdmin ? 'approved' : 'pending';
-        const nextApprovedBy = isBootstrapAdmin ? user.uid : '';
-        await updateDoc(ref, {
-          role: nextRole,
-          approvalStatus: nextStatus,
-          approvedBy: nextApprovedBy,
-          updatedAt: serverTimestamp(),
-        });
-        return {
-          ...existing,
-          role: nextRole,
-          approvalStatus: nextStatus,
-          approvedBy: nextApprovedBy,
-        };
-      }
-      return existing;
-    }
+export function setPendingRegistrationDisplayName(name: string): void {
+  pendingRegistrationDisplayName = clampString(name, LIMITS.DISPLAY_NAME_MAX);
+}
 
-    const fallbackName =
-      clampString(user.displayName || '', LIMITS.DISPLAY_NAME_MAX) ||
-      clampString((user.email || 'Usuario').split('@')[0], LIMITS.DISPLAY_NAME_MAX) ||
-      'Usuario';
-    const email = clampString(user.email || 'usuario@local.app', 160);
-    const role: UserRole = isBootstrapAdmin ? 'admin' : 'user';
-    const approvalStatus: ApprovalStatus = isBootstrapAdmin ? 'approved' : 'pending';
-    const approvedBy = isBootstrapAdmin ? user.uid : '';
+function consumePendingRegistrationDisplayName(): string {
+  const val = pendingRegistrationDisplayName;
+  pendingRegistrationDisplayName = '';
+  return val;
+}
 
-    const payload = {
-      uid: user.uid,
-      displayName: fallbackName,
-      email,
-      currency: 'PEN' as CurrencyCode,
-      monthlyIncomeGoal: 0,
-      role,
-      approvalStatus,
-      approvedBy,
-      createdAt: serverTimestamp(),
-      updatedAt: serverTimestamp(),
-    };
-    await setDoc(ref, payload);
-    return {
-      uid: user.uid,
-      displayName: fallbackName,
-      email,
-      currency: 'PEN',
-      monthlyIncomeGoal: 0,
-      role,
-      approvalStatus,
-      approvedBy,
-    };
-  } catch (error) {
-    handleFirestoreError(error, OperationType.WRITE, path);
+export function ensureUserProfile(user: User): Promise<UserProfile> {
+  const existingPromise = inFlightProfileEnsures.get(user.uid);
+  if (existingPromise) {
+    return existingPromise;
   }
+
+  const run = (async (): Promise<UserProfile> => {
+    const path = `users/${user.uid}`;
+    const ref = doc(db, 'users', user.uid);
+    const pendingName = consumePendingRegistrationDisplayName();
+    try {
+      const bootstrapAdminUid = await resolveBootstrapAdminUid(user);
+      const isPrimaryEmail = (user.email || '').trim().toLowerCase() === PRIMARY_ADMIN_EMAIL;
+      const isBootstrapAdmin = isPrimaryEmail || bootstrapAdminUid === user.uid;
+
+      const snap = await getDoc(ref);
+      if (snap.exists()) {
+        const existing = snap.data() as UserProfile;
+        // One-time migration for legacy profiles created before role/approvalStatus existed
+        if (!existing.role || !existing.approvalStatus) {
+          const nextRole: UserRole = isBootstrapAdmin ? 'admin' : 'user';
+          const nextStatus: ApprovalStatus = isBootstrapAdmin ? 'approved' : 'pending';
+          const nextApprovedBy = isBootstrapAdmin ? user.uid : '';
+          await updateDoc(ref, {
+            role: nextRole,
+            approvalStatus: nextStatus,
+            approvedBy: nextApprovedBy,
+            updatedAt: serverTimestamp(),
+          });
+          return {
+            ...existing,
+            role: nextRole,
+            approvalStatus: nextStatus,
+            approvedBy: nextApprovedBy,
+          };
+        }
+        return existing;
+      }
+
+      const fallbackName =
+        pendingName ||
+        clampString(user.displayName || '', LIMITS.DISPLAY_NAME_MAX) ||
+        clampString((user.email || 'Usuario').split('@')[0], LIMITS.DISPLAY_NAME_MAX) ||
+        'Usuario';
+      const email = clampString(user.email || 'usuario@local.app', 160);
+      const role: UserRole = isBootstrapAdmin ? 'admin' : 'user';
+      const approvalStatus: ApprovalStatus = isBootstrapAdmin ? 'approved' : 'pending';
+      const approvedBy = isBootstrapAdmin ? user.uid : '';
+
+      const payload = {
+        uid: user.uid,
+        displayName: fallbackName,
+        email,
+        currency: 'PEN' as CurrencyCode,
+        monthlyIncomeGoal: 0,
+        role,
+        approvalStatus,
+        approvedBy,
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp(),
+      };
+      try {
+        await setDoc(ref, payload);
+      } catch (writeErr) {
+        // Handle concurrent create race: if another tab/effect created the doc milliseconds earlier, read and return it
+        const retrySnap = await getDoc(ref).catch(() => null);
+        if (retrySnap && retrySnap.exists()) {
+          return retrySnap.data() as UserProfile;
+        }
+        throw writeErr;
+      }
+
+      return {
+        uid: user.uid,
+        displayName: fallbackName,
+        email,
+        currency: 'PEN',
+        monthlyIncomeGoal: 0,
+        role,
+        approvalStatus,
+        approvedBy,
+      };
+    } catch (error) {
+      handleFirestoreError(error, OperationType.WRITE, path);
+    }
+  })().finally(() => {
+    inFlightProfileEnsures.delete(user.uid);
+  });
+
+  inFlightProfileEnsures.set(user.uid, run);
+  return run;
 }
 
 export function subscribeAllUsers(
@@ -283,20 +326,23 @@ export async function adminCreateFirebaseUser(
     throw new Error('La contraseña debe tener al menos 6 caracteres.');
   }
 
-  const secondaryAuth = getSecondaryAuth();
+  const activeAdminUid = auth.currentUser?.uid || adminUid;
+  if (!activeAdminUid) {
+    throw new Error('Tu sesión de administrador no está activa. Vuelve a iniciar sesión e intenta de nuevo.');
+  }
+
+  const { secondaryApp, secondaryAuth } = createIsolatedSecondaryAuth();
   let createdUid = '';
   try {
     const cred = await createUserWithEmailAndPassword(secondaryAuth, authEmail, input.password);
     createdUid = cred.user.uid;
-    await updateProfile(cred.user, { displayName: safeName });
+    await updateProfile(cred.user, { displayName: safeName }).catch(() => {
+      // Display name is also persisted in Firestore below
+    });
   } catch (err) {
     throw new Error(mapAdminAuthError(err));
   } finally {
-    try {
-      await signOut(secondaryAuth);
-    } catch {
-      // ignore cleanup error
-    }
+    await disposeSecondaryApp(secondaryApp);
   }
 
   const path = `users/${createdUid}`;
@@ -312,7 +358,7 @@ export async function adminCreateFirebaseUser(
       monthlyIncomeGoal: 0,
       role,
       approvalStatus,
-      approvedBy: adminUid,
+      approvedBy: activeAdminUid,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp(),
     });
@@ -325,7 +371,7 @@ export async function adminCreateFirebaseUser(
       monthlyIncomeGoal: 0,
       role,
       approvalStatus,
-      approvedBy: adminUid,
+      approvedBy: activeAdminUid,
     };
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);

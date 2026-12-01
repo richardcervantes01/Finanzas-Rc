@@ -1,5 +1,5 @@
-import { getApps, initializeApp } from 'firebase/app';
-import { Auth, getAuth } from 'firebase/auth';
+import { deleteApp, FirebaseApp, initializeApp } from 'firebase/app';
+import { Auth, getAuth, initializeAuth, inMemoryPersistence } from 'firebase/auth';
 import { doc, getDocFromServer, getFirestore } from 'firebase/firestore';
 import firebaseConfig from '../../firebase-applet-config.json';
 
@@ -10,14 +10,27 @@ auth.languageCode = 'es';
 export const firebaseProjectId = firebaseConfig.projectId;
 export const firestoreDatabaseId = firebaseConfig.firestoreDatabaseId;
 
-const SECONDARY_APP_NAME = 'caudal-admin-user-creator';
-
-export function getSecondaryAuth(): Auth {
-  const existing = getApps().find((a) => a.name === SECONDARY_APP_NAME);
-  const secondaryApp = existing || initializeApp(firebaseConfig, SECONDARY_APP_NAME);
-  const secondaryAuth = getAuth(secondaryApp);
+/**
+ * Creates a completely isolated, in-memory-only secondary Firebase App + Auth instance
+ * so that creating a user as an admin NEVER touches IndexedDB, localStorage, cookies,
+ * or the primary admin session.
+ */
+export function createIsolatedSecondaryAuth(): { secondaryApp: FirebaseApp; secondaryAuth: Auth } {
+  const uniqueName = `caudal-admin-creator-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+  const secondaryApp = initializeApp(firebaseConfig, uniqueName);
+  const secondaryAuth = initializeAuth(secondaryApp, {
+    persistence: inMemoryPersistence,
+  });
   secondaryAuth.languageCode = 'es';
-  return secondaryAuth;
+  return { secondaryApp, secondaryAuth };
+}
+
+export async function disposeSecondaryApp(secondaryApp: FirebaseApp): Promise<void> {
+  try {
+    await deleteApp(secondaryApp);
+  } catch {
+    // ignore cleanup error
+  }
 }
 
 export enum OperationType {
